@@ -1,0 +1,139 @@
+# ============================================================
+# Capture — .gitignore
+# Проект open source: всё, что попадает в репозиторий, видят все.
+# Перед коммитом проверяй `git status`.
+# ============================================================
+
+# ---------- Документы (все .md — только локально) ----------
+*.md
+
+# ---------- Rust / Cargo ----------
+/target/
+**/target/
+# Cargo.lock НЕ игнорируем: это приложение, сборки должны быть воспроизводимыми.
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+/coverage/
+lcov.info
+tarpaulin-report.*
+
+# ---------- Сборка / установщик ----------
+/dist/
+/out/
+/build/
+*.msi
+*.msix
+*.wixobj
+*.wixpdb
+/installer/output/
+
+# ---------- FFmpeg и прочие бинарники (ставятся отдельно, не храним в git) ----------
+*.dll
+*.lib
+*.exp
+*.exe
+*.so
+*.dylib
+/ffmpeg/
+/vendor/ffmpeg/
+/third_party/ffmpeg/
+
+# ---------- Пользовательские данные и медиа (клипы, записи, скриншоты) ----------
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+*.flv
+*.ts
+*.m4a
+*.wav
+*.mp3
+*.aac
+*.flac
+*.ogg
+/clips/
+/recordings/
+/captures/
+/thumbnails/
+/screenshots/
+
+# ---------- Локальные БД, логи, кэш, временные файлы ----------
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+/logs/
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+/tmp/
+/.cache/
+
+# ---------- Секреты и локальные конфиги ----------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.cer
+*.crt
+*.snk
+secrets.*
+credentials.*
+*.local.toml
+config.local.*
+
+# ---------- IDE / редакторы ----------
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.iml
+*.sublime-project
+*.sublime-workspace
+.fleet/
+.zed/
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# ---------- Локальные настройки инструментов ----------
+.claude/settings.local.json
+.claude/worktrees/
+.codex/
+.aider*
+.cursor/
+
+# ---------- ОС ----------
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+desktop.ini
+$RECYCLE.BIN/
+*.lnk
+*.stackdump
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+# Linux
+.directory
+.Trash-*
+.nfs*

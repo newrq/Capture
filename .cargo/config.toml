@@ -1,0 +1,7 @@
+# Build environment for ffmpeg-next (see docs/PLAN.md, section 2).
+[env]
+FFMPEG_DIR = { value = "third_party/ffmpeg", relative = true }
+LIBCLANG_PATH = "C:\\Program Files\\LLVM\\bin"
+
+[target.x86_64-pc-windows-msvc]
+runner = "tools/with-ffmpeg.cmd"

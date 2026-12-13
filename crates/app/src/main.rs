@@ -10,10 +10,22 @@ use anyhow::{Context, Result};
 use capture_core::{AppPaths, Settings};
 
 fn main() -> Result<()> {
-    let paths = AppPaths::from_system().context("Windows did not report the user folders")?;
+    // `--data-dir=PATH` keeps settings, the library index and logs in one folder (manual tests).
+    let data_dir = std::env::args().skip(1).find_map(|arg| {
+        arg.strip_prefix("--data-dir=")
+            .map(std::path::PathBuf::from)
+    });
+    let paths = match data_dir {
+        Some(root) => AppPaths::in_root(&root),
+        None => AppPaths::from_system().context("Windows did not report the user folders")?,
+    };
     let _log_guard = logging::init(&paths.logs_dir())?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Capture starting");
 
+    // Without FFmpeg the library still lists files, just without thumbnails and durations.
+    if let Err(err) = media::init() {
+        tracing::error!(error = %err, "FFmpeg could not start");
+    }
     let settings = load_settings(&paths);
     let start = ui::StartView::from_args(std::env::args().skip(1));
     ui::run(paths, settings, start).context("the window stopped with an error")?;

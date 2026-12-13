@@ -1,0 +1,22 @@
+[package]
+name = "media"
+description = "Thin FFmpeg wrapper for Capture: media info and thumbnails"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Helpers that write small test videos and images.
+fixtures = []
+
+[dependencies]
+ffmpeg-next.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

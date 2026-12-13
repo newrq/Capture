@@ -474,7 +474,7 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
         );
     }
 
-    let used: f32 = app.clips.iter().map(|c| c.mb).sum();
+    let used = library::query::total_size(&app.items);
     let limit = column![
         switch_row(
             strings::LIMIT,
@@ -496,7 +496,7 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
         .step(5u32)
         .style(theme::range),
         bar(
-            (used / (store.limit_gb as f32 * 1000.0)).max(0.01),
+            (used as f32 / (store.limit_gb as f32 * 1024.0 * 1024.0 * 1024.0)).max(0.01),
             6.0,
             SOFT
         ),

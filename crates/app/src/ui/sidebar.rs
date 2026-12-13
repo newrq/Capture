@@ -7,7 +7,7 @@ use iced::{Alignment, Element, Length, Padding};
 use super::icons::{self, icon};
 use super::theme::{self, DIM, INK, MUTED, SOFT, mix};
 use super::widgets::{bar, caption, divider};
-use super::{AnimKey, App, Message, Page, demo, strings};
+use super::{AnimKey, App, Message, Page, strings};
 
 const WIDTH: f32 = 248.0;
 const TAG_ROW: f32 = 36.0;
@@ -33,7 +33,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     )
     .on_press(Message::DragWindow);
 
-    let count = app.clips.len().to_string();
+    let count = app.items.len().to_string();
     let mut items: Vec<Element<'_, Message>> = vec![
         logo.into(),
         nav_item(
@@ -139,9 +139,10 @@ fn tags_header(app: &App) -> Element<'_, Message> {
 
 fn tags_tree(app: &App) -> Element<'_, Message> {
     let t = app.anims.t(AnimKey::Tags, app.tags_open, app.now);
-    let rows = demo::TAGS.iter().map(|&tag| {
-        let active = app.tag == Some(tag);
-        let n = app.clips.iter().filter(|c| c.tags.contains(&tag)).count();
+    let tags = library::query::tag_counts(&app.items);
+    let count = tags.len() as f32;
+    let rows = tags.into_iter().map(|(tag, n)| {
+        let active = app.tag.as_deref() == Some(tag.as_str());
         let dot = container(Space::new())
             .width(7)
             .height(7)
@@ -156,7 +157,7 @@ fn tags_tree(app: &App) -> Element<'_, Message> {
             });
         let line = row![
             dot,
-            text(tag),
+            text(tag.clone()),
             space().width(Length::Fill),
             text(n.to_string()).size(12).color(DIM)
         ]
@@ -181,8 +182,7 @@ fn tags_tree(app: &App) -> Element<'_, Message> {
         container(list).padding(iced::padding::left(12))
     ];
 
-    let count = demo::TAGS.len() as f32;
-    let full = count * TAG_ROW + (count - 1.0) * TAG_GAP + 6.0;
+    let full = (count * TAG_ROW + (count - 1.0).max(0.0) * TAG_GAP + 6.0).max(0.0);
     container(container(tree).padding([2, 0]))
         .height(full * t)
         .clip(true)
@@ -190,9 +190,9 @@ fn tags_tree(app: &App) -> Element<'_, Message> {
 }
 
 fn disk_card(app: &App) -> Element<'_, Message> {
-    let used: f32 = app.clips.iter().map(|c| c.mb).sum();
+    let used = library::query::total_size(&app.items);
     let limit = app.settings.storage.limit_gb;
-    let ratio = used / (limit as f32 * 1000.0);
+    let ratio = used as f32 / (limit as f32 * 1024.0 * 1024.0 * 1024.0);
     let open = button(
         container(text(strings::OPEN_CLIPS_FOLDER))
             .center_x(Length::Fill)

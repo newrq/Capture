@@ -12,6 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 capture-core.workspace = true
+media.workspace = true
+library.workspace = true
+chrono.workspace = true
+clipboard-win.workspace = true
 iced.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

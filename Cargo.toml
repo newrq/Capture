@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/core"]
+members = ["crates/app", "crates/core", "crates/library", "crates/media"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,7 +10,16 @@ publish = false
 
 [workspace.dependencies]
 capture-core = { path = "crates/core" }
-iced = { version = "0.14", features = ["svg", "canvas", "smol"] }
+library = { path = "crates/library" }
+media = { path = "crates/media" }
+ffmpeg-next = "9.1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+notify = "9"
+notify-debouncer-full = "0.8"
+trash = "5.4"
+clipboard-win = "5.5"
+chrono = "0.4"
+iced = { version = "0.14", features = ["svg", "canvas", "smol", "image"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 thiserror = "2"

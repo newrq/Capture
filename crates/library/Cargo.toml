@@ -1,0 +1,23 @@
+[package]
+name = "library"
+description = "Clip library for Capture: folder scan, SQLite index, thumbnails, trash"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+media.workspace = true
+notify.workspace = true
+notify-debouncer-full.workspace = true
+rusqlite.workspace = true
+trash.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+media = { workspace = true, features = ["fixtures"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

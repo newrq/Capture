@@ -2,13 +2,16 @@
 
 mod ambient;
 mod anim;
-mod demo;
+mod drawer;
+mod feed;
 mod icons;
 mod library;
 mod settings;
 mod sidebar;
 mod strings;
 mod theme;
+mod toast;
+mod viewer;
 mod widgets;
 
 use std::path::PathBuf;
@@ -23,6 +26,8 @@ use iced::widget::canvas::{self, Cache};
 use iced::widget::{column, container, mouse_area, row, space, stack};
 use iced::window::{self, Direction};
 use iced::{Animation, Color, Element, Length, Size, Subscription, Task};
+
+use ::library::{Command, Item, ItemId, LibraryHandle};
 
 use self::anim::Anims;
 
@@ -222,15 +227,18 @@ pub enum AnimKey {
     Tab(Tab),
     Filter(Filter),
     Switch(Toggle),
-    Card(usize),
+    Card(ItemId),
     Hotkey(Hotkey),
     Recording,
     Tags,
+    Toast,
+    Drawer,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     WindowFound(Option<window::Id>),
+    WindowResized(Size),
     Frame(Instant),
     DragWindow,
     ResizeWindow(Direction),
@@ -240,7 +248,7 @@ pub enum Message {
 
     Navigate(Page),
     ToggleTags,
-    PickTag(&'static str),
+    PickTag(String),
     ClearTag,
     OpenClipsFolder,
 
@@ -249,9 +257,32 @@ pub enum Message {
     SaveClip,
     Filter(Filter),
     Sort(SortOrder),
-    Hover(Option<usize>),
-    ToggleFavorite(usize),
-    Delete(usize),
+    Hover(Option<ItemId>),
+    ToggleFavorite(ItemId),
+    AskDelete(ItemId),
+    CancelDelete,
+    ConfirmDelete(ItemId),
+    Undo,
+    Tick(Instant),
+    /// Esc, even when a text field used it to drop focus.
+    Escape,
+    OpenDrawer(ItemId),
+    DrawerTitle(String),
+    DrawerDescription(iced::widget::text_editor::Action),
+    DrawerTagInput(String),
+    DrawerAddTag,
+    DrawerPickTag(String),
+    DrawerRemoveTag(String),
+    DrawerFavorite,
+    DrawerSave,
+    DrawerCancel,
+    OpenItem(ItemId),
+    ViewerBack,
+    CopyFile(ItemId),
+    Copied(Result<(), String>),
+    RevealInExplorer(ItemId),
+    LibraryReady(LibraryHandle),
+    Library(::library::Event),
     ResetFilters,
 
     Tab(Tab),
@@ -288,19 +319,22 @@ pub struct App {
     dirty: bool,
     saving: bool,
     window: Option<window::Id>,
+    /// Logical width of the window; the library header adapts to it.
+    window_width: f32,
     now: Instant,
     anims: Anims<AnimKey>,
 
     page: Page,
     tab: Tab,
 
-    clips: Vec<demo::Clip>,
+    items: Vec<Item>,
+    library: Option<LibraryHandle>,
     search: String,
     filter: Filter,
     sort: SortOrder,
-    tag: Option<&'static str>,
+    tag: Option<String>,
     tags_open: bool,
-    hover: Option<usize>,
+    hover: Option<ItemId>,
     recording: bool,
 
     glow_from: [Color; 2],
@@ -311,14 +345,20 @@ pub struct App {
     custom_length: bool,
     custom_minutes: String,
     listening: Option<Hotkey>,
+
+    /// Card that shows "move to the recycle bin?".
+    confirm: Option<ItemId>,
+    toast: Option<toast::Toast>,
+    toast_on: bool,
+    drawer: Option<drawer::Draft>,
+    drawer_open: bool,
+    /// Screenshot shown full size instead of the grid.
+    viewer: Option<ItemId>,
 }
 
 impl App {
     fn boot(paths: AppPaths, settings: Settings, start: StartView) -> (Self, Task<Message>) {
-        let clips = demo::clips();
-        let glow = clips
-            .first()
-            .map_or([theme::MUTED, theme::SOFT], |c| c.glow);
+        let glow = [theme::MUTED, theme::SOFT];
         let seconds = settings.capture.buffer_seconds;
         let custom_length = !capture_core::settings::BUFFER_PRESETS.contains(&seconds);
         let app = Self {
@@ -326,11 +366,13 @@ impl App {
             dirty: false,
             saving: false,
             window: None,
+            window_width: 1440.0,
             now: Instant::now(),
             anims: Anims::new(),
             page: start.page,
             tab: start.tab,
-            clips,
+            items: Vec::new(),
+            library: None,
             search: String::new(),
             filter: Filter::All,
             sort: SortOrder::Newest,
@@ -345,6 +387,12 @@ impl App {
             custom_length,
             custom_minutes: (seconds / 60).max(1).to_string(),
             listening: None,
+            confirm: None,
+            toast: None,
+            toast_on: false,
+            drawer: None,
+            drawer_open: false,
+            viewer: None,
             settings,
         };
         (app, window::oldest().map(Message::WindowFound))
@@ -354,7 +402,11 @@ impl App {
         let now = Instant::now();
         self.now = now;
         match message {
-            Message::WindowFound(id) => self.window = id,
+            Message::WindowFound(id) => {
+                self.window = id;
+                return self.with_window(|id| window::size(id).map(Message::WindowResized));
+            }
+            Message::WindowResized(size) => self.window_width = size.width,
             Message::Frame(at) => {
                 self.now = at;
                 if self.glow.is_animating(at) {
@@ -388,7 +440,7 @@ impl App {
                 self.anims.set(AnimKey::Tags, self.tags_open, now);
             }
             Message::PickTag(tag) => {
-                self.tag = (self.tag != Some(tag)).then_some(tag);
+                self.tag = (self.tag.as_deref() != Some(tag.as_str())).then_some(tag);
                 self.page_to_library(now);
             }
             Message::ClearTag => self.tag = None,
@@ -415,13 +467,149 @@ impl App {
             Message::Sort(sort) => self.sort = sort,
             Message::Hover(id) => self.set_hover(id, now),
             Message::ToggleFavorite(id) => {
-                if let Some(clip) = self.clips.iter_mut().find(|c| c.id == id) {
-                    clip.favorite = !clip.favorite;
+                if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+                    item.favorite = !item.favorite;
+                    let on = item.favorite;
+                    self.send(Command::SetFavorite(id, on));
                 }
             }
-            Message::Delete(id) => {
-                self.clips.retain(|c| c.id != id);
+            Message::AskDelete(id) => self.confirm = Some(id),
+            Message::CancelDelete => self.confirm = None,
+            Message::ConfirmDelete(id) => {
+                self.confirm = None;
+                self.send(Command::Trash(id));
                 self.set_hover(None, now);
+            }
+            Message::Undo => {
+                if let Some(id) = self.toast.as_ref().and_then(|t| t.undo) {
+                    self.send(Command::Restore(id));
+                }
+                self.hide_toast(now);
+            }
+            Message::Tick(at) => {
+                if self.toast_on && self.toast.as_ref().is_some_and(|t| t.expired(at)) {
+                    self.hide_toast(now);
+                }
+            }
+            Message::OpenDrawer(id) => {
+                if let Some(item) = feed::find(&self.items, id) {
+                    self.drawer = Some(drawer::Draft::from_item(item));
+                    self.drawer_open = true;
+                    self.anims.set(AnimKey::Drawer, true, now);
+                }
+            }
+            Message::DrawerTitle(title) => {
+                if let Some(d) = &mut self.drawer {
+                    d.title = title;
+                }
+            }
+            Message::DrawerDescription(action) => {
+                if let Some(d) = &mut self.drawer {
+                    d.description.perform(action);
+                }
+            }
+            Message::DrawerTagInput(input) => {
+                if let Some(d) = &mut self.drawer {
+                    d.tag_input = input;
+                }
+            }
+            Message::DrawerAddTag => {
+                if let Some(d) = &mut self.drawer {
+                    let tag = d.tag_input.clone();
+                    d.add_tag(&tag);
+                }
+                return iced::widget::operation::focus(drawer::TAG_INPUT);
+            }
+            Message::DrawerPickTag(tag) => {
+                if let Some(d) = &mut self.drawer {
+                    d.add_tag(&tag);
+                }
+            }
+            Message::DrawerRemoveTag(tag) => {
+                if let Some(d) = &mut self.drawer {
+                    d.tags.retain(|t| *t != tag);
+                }
+            }
+            Message::DrawerFavorite => {
+                if let Some(d) = &mut self.drawer {
+                    d.favorite = !d.favorite;
+                }
+            }
+            Message::DrawerSave => {
+                if let Some(d) = &self.drawer {
+                    self.send(Command::UpdateMeta(d.id, d.edit()));
+                }
+                self.close_drawer(now);
+            }
+            Message::DrawerCancel => self.close_drawer(now),
+            Message::OpenItem(id) => match feed::find(&self.items, id) {
+                Some(item) if item.kind == ::library::Kind::Screenshot => {
+                    self.viewer = Some(id);
+                    self.confirm = None;
+                    self.set_hover(None, now);
+                }
+                Some(item) => {
+                    return Task::perform(open_file(item.path.clone()), |_| {
+                        Message::Frame(Instant::now())
+                    });
+                }
+                None => {}
+            },
+            Message::ViewerBack => {
+                self.viewer = None;
+                self.confirm = None;
+            }
+            Message::CopyFile(id) => {
+                if let Some(item) = feed::find(&self.items, id) {
+                    return Task::perform(viewer::copy_file(item.path.clone()), Message::Copied);
+                }
+            }
+            Message::Copied(result) => {
+                let text = match result {
+                    Ok(()) => strings::COPIED,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "cannot copy file to the clipboard");
+                        strings::COPY_FAILED
+                    }
+                };
+                self.show_toast(text.to_owned(), None, now);
+            }
+            Message::RevealInExplorer(id) => {
+                if let Some(item) = feed::find(&self.items, id) {
+                    return Task::perform(viewer::reveal(item.path.clone()), |_| {
+                        Message::Frame(Instant::now())
+                    });
+                }
+            }
+            Message::LibraryReady(handle) => self.library = Some(handle),
+            Message::Library(event) => {
+                if let ::library::Event::Error(err) = &event {
+                    tracing::debug!(error = %err, "library reported a problem");
+                }
+                match &event {
+                    ::library::Event::RestoreFailed(..) => {
+                        self.show_toast(strings::RESTORE_FAILED.to_owned(), None, now);
+                    }
+                    ::library::Event::TrashFailed(..) => {
+                        self.show_toast(strings::TRASH_FAILED.to_owned(), None, now);
+                    }
+                    _ => {}
+                }
+                if let Some(item) = feed::apply(&mut self.items, &event) {
+                    self.show_toast(strings::trashed(&item.title), Some(item.id), now);
+                }
+                if self
+                    .viewer
+                    .is_some_and(|id| feed::find(&self.items, id).is_none())
+                {
+                    self.viewer = None;
+                }
+                if self
+                    .hover
+                    .is_some_and(|id| feed::find(&self.items, id).is_none())
+                {
+                    self.set_hover(None, now);
+                }
             }
             Message::ResetFilters => {
                 self.search.clear();
@@ -474,6 +662,7 @@ impl App {
             }
             Message::FolderPicked(folder, Some(path)) => {
                 self.change(|s| *folder.field(s) = path);
+                self.send(Command::SetRoots(feed::roots(&self.settings)));
             }
             Message::FolderPicked(_, None) | Message::Ignore => {}
             Message::ListenHotkey(key) => {
@@ -487,6 +676,15 @@ impl App {
                 self.listening = next;
             }
             Message::Key(event) => self.capture_hotkey(event, now),
+            Message::Escape => {
+                if self.drawer_open {
+                    self.close_drawer(now);
+                } else if self.confirm.is_some() {
+                    self.confirm = None;
+                } else {
+                    self.viewer = None;
+                }
+            }
             Message::ResetHotkeys => {
                 if let Some(old) = self.listening.take() {
                     self.anims.set(AnimKey::Hotkey(old), false, now);
@@ -529,7 +727,20 @@ impl App {
         })
         .width(Length::Fill)
         .height(Length::Fill);
-        stack![background, framed].into()
+        let mut layers = stack![background, framed];
+        let drawer_t = self.anims.t(AnimKey::Drawer, self.drawer_open, self.now);
+        if let Some(draft) = &self.drawer
+            && drawer_t > 0.01
+        {
+            layers = layers.push(drawer::overlay(self, draft, drawer_t));
+        }
+        let toast_t = self.anims.t(AnimKey::Toast, self.toast_on, self.now);
+        if let Some(toast) = &self.toast
+            && toast_t > 0.01
+        {
+            layers = layers.push(toast::view(toast, toast_t));
+        }
+        layers.into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -542,7 +753,17 @@ impl App {
         }
         if self.listening.is_some() {
             subs.push(keyboard::listen().map(Message::Key));
+        } else if self.drawer_open || self.confirm.is_some() || self.viewer.is_some() {
+            subs.push(iced::event::listen_with(escape_key));
         }
+        if self.toast_on {
+            subs.push(time::every(Duration::from_millis(250)).map(Message::Tick));
+        }
+        subs.push(window::resize_events().map(|(_, size)| Message::WindowResized(size)));
+        subs.push(Subscription::run_with(
+            feed::boot(&self.paths, &self.settings),
+            feed::stream,
+        ));
         Subscription::batch(subs)
     }
 
@@ -550,6 +771,33 @@ impl App {
 
     fn with_window(&self, f: impl FnOnce(window::Id) -> Task<Message>) -> Task<Message> {
         self.window.map_or_else(Task::none, f)
+    }
+
+    fn show_toast(&mut self, text: String, undo: Option<ItemId>, now: Instant) {
+        self.toast = Some(toast::Toast::new(text, undo, now));
+        self.toast_on = true;
+        self.anims.set(AnimKey::Toast, true, now);
+    }
+
+    fn hide_toast(&mut self, now: Instant) {
+        self.toast_on = false;
+        self.anims.set(AnimKey::Toast, false, now);
+    }
+
+    fn close_drawer(&mut self, now: Instant) {
+        self.drawer_open = false;
+        self.anims.set(AnimKey::Drawer, false, now);
+    }
+
+    fn send(&self, command: Command) {
+        match &self.library {
+            Some(library) => {
+                if let Err(err) = library.send(command) {
+                    tracing::error!(error = %err, "library command was not delivered");
+                }
+            }
+            None => tracing::warn!("library is not ready yet"),
+        }
     }
 
     fn change(&mut self, f: impl FnOnce(&mut Settings)) {
@@ -573,7 +821,7 @@ impl App {
         }
     }
 
-    fn set_hover(&mut self, id: Option<usize>, now: Instant) {
+    fn set_hover(&mut self, id: Option<ItemId>, now: Instant) {
         if self.hover == id {
             return;
         }
@@ -582,9 +830,9 @@ impl App {
         }
         if let Some(new) = id {
             self.anims.set(AnimKey::Card(new), true, now);
-            if let Some(clip) = self.clips.iter().find(|c| c.id == new) {
+            if let Some(colors) = feed::find(&self.items, new).and_then(feed::glow) {
                 self.glow_from = self.glow_colors();
-                self.glow_to = clip.glow;
+                self.glow_to = colors;
                 self.glow = anim::transition(false).duration(Duration::from_millis(1200));
                 self.glow.go_mut(true, now);
                 self.ambient.clear();
@@ -645,6 +893,16 @@ impl App {
             Folder::Discord => &storage.discord_dir,
             Folder::Buffer => &storage.buffer_dir,
         }
+    }
+}
+
+fn escape_key(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::Escape),
+        _ => None,
     }
 }
 
@@ -739,11 +997,29 @@ async fn pick_folder(start: PathBuf) -> Option<PathBuf> {
         .map(|handle| handle.path().to_path_buf())
 }
 
+/// Explorer only understands backslashes; paths typed into config.toml may use `/`.
+pub fn shell_path(path: &std::path::Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().replace('/', "\\"))
+}
+
+/// Opens a file with its default program (the system video player for clips).
+async fn open_file(path: PathBuf) {
+    if let Err(err) = std::process::Command::new("explorer")
+        .arg(shell_path(&path))
+        .spawn()
+    {
+        tracing::error!(error = %err, "cannot open file");
+    }
+}
+
 async fn open_folder(dir: PathBuf) {
     if let Err(err) = std::fs::create_dir_all(&dir) {
         tracing::warn!(error = %err, path = %dir.display(), "cannot create clips folder");
     }
-    if let Err(err) = std::process::Command::new("explorer").arg(&dir).spawn() {
+    if let Err(err) = std::process::Command::new("explorer")
+        .arg(shell_path(&dir))
+        .spawn()
+    {
         tracing::error!(error = %err, "cannot open explorer");
     }
 }
@@ -752,6 +1028,16 @@ async fn open_folder(dir: PathBuf) {
 mod tests {
     use super::*;
     use iced::keyboard::Modifiers;
+
+    #[test]
+    fn shell_path_uses_backslashes() {
+        assert_eq!(
+            shell_path(std::path::Path::new(
+                "C:/Users/me/Videos/Capture\\Night raid.mp4"
+            )),
+            PathBuf::from(r"C:\Users\me\Videos\Capture\Night raid.mp4")
+        );
+    }
 
     #[test]
     fn hotkey_text_joins_modifiers() {

@@ -2,29 +2,40 @@
 
 use std::f32::consts::PI;
 
+use super::icons::{self, icon};
+use super::theme::{self, DIM, INK, LINE, MUTED, SOFT, mix, white};
+use super::widgets::caption;
+use super::{AnimKey, App, Filter, Message, SortOrder, feed, strings};
 use iced::font::Weight;
 use iced::gradient::Linear;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Space, button, column, container, mouse_area, pick_list, responsive, row, scrollable, space,
-    stack, text, text_input,
+    Space, button, column, container, image, mouse_area, pick_list, responsive, row, scrollable,
+    space, stack, text, text_input,
 };
-use iced::{Alignment, Background, Color, Element, Gradient, Length, Padding, Radians, Theme};
-
-use super::demo::{Clip, Kind};
-use super::icons::{self, icon};
-use super::theme::{self, DIM, INK, LINE, MUTED, SOFT, mix, white};
-use super::widgets::caption;
-use super::{AnimKey, App, Filter, Message, SortOrder, strings};
+use iced::{
+    Alignment, Background, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Theme,
+};
+use library::query::{self, KindFilter, Query, Sort};
+use library::{Item, Kind};
 
 const CARD_MIN: f32 = 232.0;
 const GAP: f32 = 14.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    column![window_bar(), header(app), filter_bar(app), grid(app)]
-        .spacing(16)
-        .width(Length::Fill)
-        .into()
+    if let Some(item) = app.viewer.and_then(|id| feed::find(&app.items, id)) {
+        return super::viewer::view(app, item);
+    }
+    let fit = HeaderFit::for_window(app.window_width);
+    column![
+        window_bar(),
+        header(app, fit),
+        filter_bar(app, fit),
+        grid(app)
+    ]
+    .spacing(16)
+    .width(Length::Fill)
+    .into()
 }
 
 /// Drag area with the window buttons; shared by every screen.
@@ -61,19 +72,31 @@ fn centered<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message
     container(content).center_y(Length::Fill).into()
 }
 
-fn header(app: &App) -> Element<'_, Message> {
-    let videos = app.clips.iter().filter(|c| c.kind == Kind::Video).count();
-    let shots = app.clips.len() - videos;
-    let title = column![
-        text(strings::LIBRARY_TITLE)
-            .size(44)
-            .font(theme::font(Weight::Light))
-            .line_height(1.05),
-        text(strings::library_count(videos, shots)).color(DIM),
-    ]
-    .spacing(6);
+/// How much of the header fits next to the title at the current window width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderFit {
+    /// Everything as in the mockup.
+    Full,
+    /// "Превью со звуком" shows only its icon.
+    Compact,
+    /// Also no hotkey badges; the search field moves to the filter row.
+    Narrow,
+}
 
-    let search = container(
+impl HeaderFit {
+    pub fn for_window(width: f32) -> Self {
+        if width >= 1400.0 {
+            Self::Full
+        } else if width >= 1300.0 {
+            Self::Compact
+        } else {
+            Self::Narrow
+        }
+    }
+}
+
+fn search_field(app: &App) -> iced::widget::Container<'_, Message> {
+    container(
         row![
             icon(icons::SEARCH, 16.0, DIM),
             text_input(strings::SEARCH_PLACEHOLDER, &app.search)
@@ -87,40 +110,62 @@ fn header(app: &App) -> Element<'_, Message> {
     )
     .padding([0, 16])
     .center_y(44)
-    .width(Length::Fill)
-    .max_width(240)
-    .style(theme::glass(theme::PILL));
-    // The search field gives up width first when the window is narrow.
-    let search = container(search)
-        .width(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Right);
+    .style(theme::glass(theme::PILL))
+}
+
+fn header(app: &App, fit: HeaderFit) -> Element<'_, Message> {
+    let videos = app.items.iter().filter(|c| c.kind == Kind::Video).count();
+    let shots = app.items.len() - videos;
+    let title = column![
+        text(strings::LIBRARY_TITLE)
+            .size(44)
+            .font(theme::font(Weight::Light))
+            .line_height(1.05),
+        text(strings::library_count(videos, shots)).color(DIM),
+    ]
+    .spacing(6);
+
+    // Right-aligned in the free space; in a narrow window it lives in the filter row.
+    let search: Element<'_, Message> = if fit == HeaderFit::Narrow {
+        space().width(Length::Fill).into()
+    } else {
+        container(search_field(app).width(Length::Fill).max_width(240))
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .into()
+    };
 
     let sound_on = app.settings.general.preview_sound;
-    let sound = button(
-        row![
-            icon(
-                if sound_on {
-                    icons::SOUND_ON
-                } else {
-                    icons::SOUND_OFF
-                },
-                18.0,
-                theme::WHITE
-            ),
-            text(if sound_on {
-                strings::PREVIEW_SOUND_ON
-            } else {
-                strings::PREVIEW_SOUND_OFF
-            }),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    )
-    .height(44)
-    .padding([12, 18])
-    .style(theme::glass_button)
-    .on_press(Message::Toggle(super::Toggle::PreviewSound));
+    let sound_icon = icon(
+        if sound_on {
+            icons::SOUND_ON
+        } else {
+            icons::SOUND_OFF
+        },
+        18.0,
+        theme::WHITE,
+    );
+    let sound_label = if sound_on {
+        strings::PREVIEW_SOUND_ON
+    } else {
+        strings::PREVIEW_SOUND_OFF
+    };
+    let sound_content: Element<'_, Message> = if fit == HeaderFit::Full {
+        row![sound_icon, text(sound_label)]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
+    } else {
+        sound_icon.into()
+    };
+    let sound = button(sound_content)
+        .height(44)
+        .padding([12, 18])
+        .style(theme::glass_button)
+        .on_press(Message::Toggle(super::Toggle::PreviewSound));
 
+    // Without a hotkey badge the text needs the same room on both sides.
+    let end_pad = if fit == HeaderFit::Narrow { 16.0 } else { 8.0 };
     let rec_t = app.anims.t(AnimKey::Recording, app.recording, app.now);
     let record = button(centered(
         row![
@@ -139,19 +184,21 @@ fn header(app: &App) -> Element<'_, Message> {
                 strings::RECORD_START
             })
             .font(theme::font(Weight::Medium)),
+        ]
+        .extend((fit != HeaderFit::Narrow).then(|| {
             key_badge(
                 app.hotkey(super::Hotkey::Record),
                 theme::alpha(INK, 0.6),
-                SOFT
-            ),
-        ]
+                SOFT,
+            )
+        }))
         .spacing(10)
         .align_y(Alignment::Center),
     ))
     .height(44)
     .padding(Padding {
         top: 0.0,
-        right: 8.0,
+        right: end_pad,
         bottom: 0.0,
         left: 16.0,
     })
@@ -159,17 +206,18 @@ fn header(app: &App) -> Element<'_, Message> {
     .on_press(Message::ToggleRecording);
 
     let save = button(centered(
-        row![
-            text(strings::SAVE_CLIP).font(theme::font(Weight::Semibold)),
-            key_badge(app.hotkey(super::Hotkey::SaveClip), SOFT, LINE),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
+        row![text(strings::SAVE_CLIP).font(theme::font(Weight::Semibold)),]
+            .extend(
+                (fit != HeaderFit::Narrow)
+                    .then(|| key_badge(app.hotkey(super::Hotkey::SaveClip), SOFT, LINE)),
+            )
+            .spacing(10)
+            .align_y(Alignment::Center),
     ))
     .height(44)
     .padding(Padding {
         top: 0.0,
-        right: 8.0,
+        right: end_pad + 2.0,
         bottom: 0.0,
         left: 18.0,
     })
@@ -186,8 +234,16 @@ fn header(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-fn filter_bar(app: &App) -> Element<'_, Message> {
-    let count = |f: Filter| app.clips.iter().filter(|c| matches_kind(c, f)).count();
+fn filter_bar(app: &App, fit: HeaderFit) -> Element<'_, Message> {
+    let count = |f: Filter| {
+        let q = Query {
+            kind: kind_filter(f),
+            tag: None,
+            search: "",
+            sort: Sort::Newest,
+        };
+        query::select(&app.items, &q).len()
+    };
     let segments = [
         (Filter::All, strings::FILTER_ALL),
         (Filter::Video, strings::FILTER_VIDEO),
@@ -220,7 +276,7 @@ fn filter_bar(app: &App) -> Element<'_, Message> {
         .style(theme::glass(theme::PILL));
 
     let mut bar = row![group].spacing(10).align_y(Alignment::Center);
-    if let Some(tag) = app.tag {
+    if let Some(tag) = &app.tag {
         bar = bar.push(
             button(
                 row![
@@ -245,58 +301,73 @@ fn filter_bar(app: &App) -> Element<'_, Message> {
             .on_press(Message::ClearTag),
         );
     }
-    bar.push(space().width(Length::Fill))
-        .push(
-            pick_list(SortOrder::ALL, Some(app.sort), Message::Sort)
-                .padding([10, 16])
-                .style(theme::select_glass)
-                .menu_style(theme::menu),
-        )
-        .into()
+    let mut bar = bar.push(space().width(Length::Fill));
+    if fit == HeaderFit::Narrow {
+        bar = bar.push(search_field(app).width(220));
+    }
+    bar.push(
+        pick_list(SortOrder::ALL, Some(app.sort), Message::Sort)
+            .padding([10, 16])
+            .style(theme::select_glass)
+            .menu_style(theme::menu),
+    )
+    .into()
 }
 
-fn matches_kind(clip: &Clip, filter: Filter) -> bool {
+fn kind_filter(filter: Filter) -> KindFilter {
     match filter {
-        Filter::All => true,
-        Filter::Video => clip.kind == Kind::Video,
-        Filter::Screenshots => clip.kind == Kind::Screenshot,
-        Filter::Favorites => clip.favorite,
+        Filter::All => KindFilter::All,
+        Filter::Video => KindFilter::Video,
+        Filter::Screenshots => KindFilter::Screenshots,
+        Filter::Favorites => KindFilter::Favorites,
     }
 }
 
-/// Clips that pass the filter, tag and search, in the chosen order.
-pub fn visible<'a>(
-    clips: &'a [Clip],
-    filter: Filter,
-    tag: Option<&str>,
-    query: &str,
-    sort: SortOrder,
-) -> Vec<&'a Clip> {
-    let query = query.trim().to_lowercase();
-    let mut list: Vec<&Clip> = clips
-        .iter()
-        .filter(|c| matches_kind(c, filter))
-        .filter(|c| tag.is_none_or(|t| c.tags.contains(&t)))
-        .filter(|c| query.is_empty() || c.title.to_lowercase().contains(&query))
-        .collect();
-    match sort {
-        SortOrder::Newest => list.sort_by_key(|c| c.id),
-        SortOrder::Oldest => list.sort_by_key(|c| std::cmp::Reverse(c.id)),
-        SortOrder::Size => list.sort_by(|a, b| b.mb.total_cmp(&a.mb)),
-        SortOrder::Duration => list.sort_by_key(|c| std::cmp::Reverse(c.seconds)),
+fn sort(order: SortOrder) -> Sort {
+    match order {
+        SortOrder::Newest => Sort::Newest,
+        SortOrder::Oldest => Sort::Oldest,
+        SortOrder::Size => Sort::Size,
+        SortOrder::Duration => Sort::Duration,
     }
-    list
+}
+
+/// Items that pass the filter, tag and search, in the chosen order.
+fn visible(app: &App) -> Vec<&Item> {
+    let q = Query {
+        kind: kind_filter(app.filter),
+        tag: app.tag.as_deref(),
+        search: &app.search,
+        sort: sort(app.sort),
+    };
+    query::select(&app.items, &q)
 }
 
 fn grid(app: &App) -> Element<'_, Message> {
-    let clips = visible(&app.clips, app.filter, app.tag, &app.search, app.sort);
+    let clips = visible(app);
+    if app.items.is_empty() {
+        return container(
+            column![
+                text(strings::EMPTY_TITLE).size(18),
+                caption(strings::empty_hint(app.hotkey(super::Hotkey::SaveClip))),
+            ]
+            .spacing(8)
+            .align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into();
+    }
     if clips.is_empty() {
         return container(
             column![
-                text(strings::NOTHING_FOUND).size(18),
-                button(text(strings::RESET_FILTERS))
-                    .padding([10, 16])
-                    .style(theme::outline)
+                text(strings::NOTHING_FOUND)
+                    .size(20)
+                    .font(theme::font(Weight::Light)),
+                text(strings::NOTHING_FOUND_HINT).color(SOFT),
+                button(text(strings::RESET_FILTERS).font(theme::font(Weight::Semibold)))
+                    .height(44)
+                    .padding([12, 20])
+                    .style(theme::primary)
                     .on_press(Message::ResetFilters),
             ]
             .spacing(14)
@@ -336,20 +407,33 @@ fn thumb_background(stops: &[(f32, Color)]) -> Background {
     Background::Gradient(Gradient::Linear(gradient))
 }
 
-fn card<'a>(app: &'a App, clip: &'a Clip, width: f32) -> Element<'a, Message> {
+fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
     let hovered = app.hover == Some(clip.id);
     let t = app.anims.t(AnimKey::Card(clip.id), hovered, app.now);
     let thumb_h = (width - 14.0) * 9.0 / 16.0;
 
-    let scene_bg = thumb_background(&clip.thumb);
-    let scene = container(Space::new())
-        .width(Length::Fill)
-        .height(thumb_h)
-        .style(move |_: &Theme| container::Style {
-            background: Some(scene_bg),
-            border: iced::border::rounded(theme::RADIUS_THUMB),
-            ..container::Style::default()
-        });
+    let scene: Element<'a, Message> = match &clip.thumb {
+        Some(path) => image(image::Handle::from_path(path))
+            .content_fit(ContentFit::Cover)
+            .width(Length::Fill)
+            .height(thumb_h)
+            .border_radius(theme::RADIUS_THUMB)
+            .into(),
+        None => {
+            let [top, bottom] = feed::glow(clip).unwrap_or([theme::LINE, theme::PANEL]);
+            let scene_bg =
+                thumb_background(&[(0.0, mix(top, INK, 0.4)), (1.0, mix(bottom, INK, 0.7))]);
+            container(Space::new())
+                .width(Length::Fill)
+                .height(thumb_h)
+                .style(move |_: &Theme| container::Style {
+                    background: Some(scene_bg),
+                    border: iced::border::rounded(theme::RADIUS_THUMB),
+                    ..container::Style::default()
+                })
+                .into()
+        }
+    };
     let shade_bg = Background::Gradient(Gradient::Linear(
         Linear::new(Radians(PI))
             .add_stop(0.5, Color::TRANSPARENT)
@@ -363,10 +447,10 @@ fn card<'a>(app: &'a App, clip: &'a Clip, width: f32) -> Element<'a, Message> {
             border: iced::border::rounded(theme::RADIUS_THUMB),
             ..container::Style::default()
         });
-    let badge_text = if clip.kind == Kind::Video {
-        clip.duration
-    } else {
-        strings::SCREENSHOT_BADGE
+    let badge_text = match (clip.kind, clip.duration_ms) {
+        (Kind::Screenshot, _) => strings::SCREENSHOT_BADGE.to_owned(),
+        (Kind::Video, Some(ms)) => strings::duration(ms),
+        (Kind::Video, None) => String::new(),
     };
     let badge = container(
         container(text(badge_text).size(12).font(theme::font(Weight::Medium)))
@@ -378,7 +462,8 @@ fn card<'a>(app: &'a App, clip: &'a Clip, width: f32) -> Element<'a, Message> {
     .padding(8);
 
     let mut layers = stack![scene, shade, badge];
-    if t > 0.01 {
+    let confirming = app.confirm == Some(clip.id);
+    if t > 0.01 && !confirming {
         let action = |glyph, msg| {
             button(container(icon(glyph, 16.0, theme::WHITE)).center(Length::Fill))
                 .width(40)
@@ -396,7 +481,8 @@ fn card<'a>(app: &'a App, clip: &'a Clip, width: f32) -> Element<'a, Message> {
             container(
                 row![
                     action(star, Message::ToggleFavorite(clip.id)),
-                    action(icons::TRASH, Message::Delete(clip.id)),
+                    action(icons::EDIT, Message::OpenDrawer(clip.id)),
+                    action(icons::TRASH, Message::AskDelete(clip.id)),
                 ]
                 .spacing(6),
             )
@@ -405,12 +491,39 @@ fn card<'a>(app: &'a App, clip: &'a Clip, width: f32) -> Element<'a, Message> {
         );
     }
 
+    if confirming {
+        let to_trash = button(text(strings::TO_TRASH).font(theme::font(Weight::Semibold)))
+            .height(36)
+            .padding([8, 12])
+            .style(theme::primary)
+            .on_press(Message::ConfirmDelete(clip.id));
+        let cancel = button(text(strings::CANCEL))
+            .height(36)
+            .padding([8, 12])
+            .style(theme::outline)
+            .on_press(Message::CancelDelete);
+        layers = layers.push(
+            container(
+                column![
+                    text(strings::ASK_TRASH).font(theme::font(Weight::Medium)),
+                    row![to_trash, cancel].spacing(6),
+                ]
+                .spacing(10)
+                .align_x(Alignment::Center),
+            )
+            .center_x(Length::Fill)
+            .center_y(thumb_h)
+            .padding(8)
+            .style(theme::confirm_scrim),
+        );
+    }
+
     let mut title_row = row![].spacing(6).align_y(Alignment::Center);
     if clip.favorite {
         title_row = title_row.push(icon(icons::STAR_FILLED, 13.0, theme::WHITE));
     }
     title_row = title_row.push(
-        text(clip.title)
+        text(&clip.title)
             .size(15)
             .font(theme::font(Weight::Medium))
             .wrapping(Wrapping::None),
@@ -418,9 +531,12 @@ fn card<'a>(app: &'a App, clip: &'a Clip, width: f32) -> Element<'a, Message> {
     let info = column![
         container(title_row).clip(true),
         row![
-            caption(clip.when),
+            caption(strings::when(
+                chrono::Local::now(),
+                local_time(clip.created_ms)
+            )),
             space().width(Length::Fill),
-            caption(strings::size(clip.mb))
+            caption(strings::size(clip.size))
         ],
     ]
     .spacing(3)
@@ -436,38 +552,28 @@ fn card<'a>(app: &'a App, clip: &'a Clip, width: f32) -> Element<'a, Message> {
         .width(width)
         .style(theme::card(t));
     mouse_area(body)
+        .on_press(Message::OpenItem(clip.id))
         .on_enter(Message::Hover(Some(clip.id)))
         .on_exit(Message::Hover(None))
         .into()
 }
 
+fn local_time(ms: i64) -> chrono::DateTime<chrono::Local> {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .with_timezone(&chrono::Local)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::demo;
 
     #[test]
-    fn filters_combine() {
-        let clips = demo::clips();
-        let favs = visible(&clips, Filter::Favorites, None, "", SortOrder::Newest);
-        assert!(favs.iter().all(|c| c.favorite));
-        let tagged = visible(&clips, Filter::All, Some("клатч"), "", SortOrder::Newest);
-        assert!(tagged.iter().all(|c| c.tags.contains(&"клатч")));
-        let found = visible(&clips, Filter::All, None, "  ЭЙС ", SortOrder::Newest);
-        assert_eq!(found.len(), 1);
-    }
-
-    #[test]
-    fn sort_by_size_puts_largest_first() {
-        let clips = demo::clips();
-        let list = visible(&clips, Filter::All, None, "", SortOrder::Size);
-        assert!(list.windows(2).all(|w| w[0].mb >= w[1].mb));
-    }
-
-    #[test]
-    fn screenshot_filter_excludes_videos() {
-        let clips = demo::clips();
-        let list = visible(&clips, Filter::Screenshots, None, "", SortOrder::Newest);
-        assert!(list.iter().all(|c| c.kind == Kind::Screenshot));
+    fn header_fit_by_window_width() {
+        assert_eq!(HeaderFit::for_window(1440.0), HeaderFit::Full);
+        assert_eq!(HeaderFit::for_window(1400.0), HeaderFit::Full);
+        assert_eq!(HeaderFit::for_window(1350.0), HeaderFit::Compact);
+        assert_eq!(HeaderFit::for_window(1276.0), HeaderFit::Narrow);
+        assert_eq!(HeaderFit::for_window(1040.0), HeaderFit::Narrow);
     }
 }

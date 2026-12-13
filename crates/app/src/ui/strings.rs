@@ -28,7 +28,40 @@ pub const SORT_OLD: &str = "Сначала старые";
 pub const SORT_SIZE: &str = "По размеру";
 pub const SORT_DURATION: &str = "По длительности";
 pub const SCREENSHOT_BADGE: &str = "Скриншот";
-pub const NOTHING_FOUND: &str = "Ничего не найдено";
+pub const CLIP_SETTINGS: &str = "Настройки клипа";
+pub const FIELD_TITLE: &str = "Название";
+pub const FIELD_DESCRIPTION: &str = "Описание";
+pub const DESCRIPTION_PLACEHOLDER: &str = "Что произошло в этом моменте";
+pub const FIELD_TAGS: &str = "Теги";
+pub const NEW_TAG_PLACEHOLDER: &str = "Новый тег и Enter";
+pub const IN_FAVORITES: &str = "В избранном";
+pub const SAVE: &str = "Сохранить";
+pub const CANCEL: &str = "Отмена";
+pub const ASK_TRASH: &str = "Переместить клип в корзину?";
+pub const TO_TRASH: &str = "В корзину";
+pub const UNDO: &str = "Вернуть";
+pub const RESTORE_FAILED: &str = "Не удалось вернуть клип: его уже нет в корзине";
+pub const TRASH_FAILED: &str = "Не удалось переместить клип в корзину";
+
+pub fn trashed(title: &str) -> String {
+    format!("«{title}» в корзине")
+}
+
+pub const BACK: &str = "Назад";
+pub const COPY: &str = "Копировать";
+pub const SHOW_IN_EXPLORER: &str = "Открыть в проводнике";
+pub const DELETE: &str = "Удалить";
+pub const COPIED: &str = "Скопировано — можно вставить в Discord";
+pub const COPY_FAILED: &str = "Не удалось скопировать файл";
+
+pub const EMPTY_TITLE: &str = "Клипов пока нет";
+
+pub fn empty_hint(hotkey: &str) -> String {
+    format!("Нажмите {hotkey} в игре, чтобы сохранить последние минуты")
+}
+
+pub const NOTHING_FOUND: &str = "Ничего не нашлось";
+pub const NOTHING_FOUND_HINT: &str = "Попробуйте другое название или сбросьте фильтры.";
 pub const RESET_FILTERS: &str = "Сбросить фильтры";
 
 // Settings
@@ -142,27 +175,79 @@ pub fn library_count(videos: usize, shots: usize) -> String {
     )
 }
 
-/// Size in megabytes as text: "4,1 МБ", "105 МБ", "1,2 ГБ".
-pub fn size(mb: f32) -> String {
-    if mb >= 1000.0 {
-        format!("{:.1} ГБ", mb / 1000.0).replace('.', ",")
-    } else if mb < 10.0 {
-        format!("{mb:.1} МБ").replace('.', ",")
+const MIB: f64 = 1024.0 * 1024.0;
+const GIB: f64 = 1024.0 * MIB;
+
+/// File size as text: "4,1 МБ", "105 МБ", "1,6 ГБ".
+pub fn size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1000.0 * MIB {
+        format!("{:.1} ГБ", b / GIB).replace('.', ",")
+    } else if b > 0.0 && b < 10.0 * MIB {
+        format!("{:.1} МБ", b / MIB).replace('.', ",")
     } else {
-        format!("{} МБ", mb.round())
+        format!("{} МБ", (b / MIB).round())
     }
 }
 
-pub fn disk_usage(used_mb: f32, limit_gb: u32) -> String {
-    format!("Клипы занимают {} из {limit_gb} ГБ", size(used_mb))
+/// Clip length as text: "0:42", "1:02:03".
+pub fn duration(ms: u64) -> String {
+    let total = ms / 1000;
+    let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
 }
 
-pub fn storage_usage(used_mb: f32, limit_gb: u32) -> String {
-    format!("Занято {} из {limit_gb} ГБ", size(used_mb))
+const MONTHS: [&str; 12] = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+];
+
+/// When a clip was made, relative to now: "Сегодня, 21:14", "Вчера, 23:47", "11 декабря, 18:20".
+pub fn when(now: chrono::DateTime<chrono::Local>, at: chrono::DateTime<chrono::Local>) -> String {
+    use chrono::Datelike;
+    let time = at.format("%H:%M");
+    let (today, day) = (now.date_naive(), at.date_naive());
+    if day == today {
+        format!("{TODAY}, {time}")
+    } else if today.pred_opt() == Some(day) {
+        format!("{YESTERDAY}, {time}")
+    } else {
+        let month = MONTHS[day.month0() as usize];
+        if day.year() == today.year() {
+            format!("{} {month}, {time}", day.day())
+        } else {
+            format!("{} {month} {}, {time}", day.day(), day.year())
+        }
+    }
+}
+
+pub const TODAY: &str = "Сегодня";
+pub const YESTERDAY: &str = "Вчера";
+
+pub fn disk_usage(used: u64, limit_gb: u32) -> String {
+    format!("Клипы занимают {} из {limit_gb} ГБ", size(used))
+}
+
+pub fn storage_usage(used: u64, limit_gb: u32) -> String {
+    format!("Занято {} из {limit_gb} ГБ", size(used))
 }
 
 pub fn buffer_estimate(mb: u32) -> String {
-    format!("Около {} на диске", size(mb as f32))
+    format!("Около {} на диске", size(u64::from(mb) * 1_000_000))
 }
 
 pub fn buffer_length(seconds: u32) -> String {
@@ -190,9 +275,35 @@ mod tests {
 
     #[test]
     fn sizes() {
-        assert_eq!(size(4.1), "4,1 МБ");
-        assert_eq!(size(105.0), "105 МБ");
-        assert_eq!(size(1600.0), "1,6 ГБ");
+        assert_eq!(size(4_300_000), "4,1 МБ");
+        assert_eq!(size(105 * 1024 * 1024), "105 МБ");
+        assert_eq!(size(1_700_000_000), "1,6 ГБ");
+        assert_eq!(size(0), "0 МБ");
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(duration(42_000), "0:42");
+        assert_eq!(duration(118_000), "1:58");
+        assert_eq!(duration(3_723_000), "1:02:03");
+    }
+
+    fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> chrono::DateTime<chrono::Local> {
+        use chrono::TimeZone;
+        chrono::Local.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap()
+    }
+
+    #[test]
+    fn dates() {
+        let now = at(2026, 12, 13, 22, 0);
+        assert_eq!(when(now, at(2026, 12, 13, 21, 14)), "Сегодня, 21:14");
+        assert_eq!(when(now, at(2026, 12, 12, 23, 47)), "Вчера, 23:47");
+        assert_eq!(when(now, at(2026, 12, 11, 18, 20)), "11 декабря, 18:20");
+        assert_eq!(
+            when(now, at(2025, 12, 11, 18, 20)),
+            "11 декабря 2025, 18:20"
+        );
+        assert_eq!(when(now, at(2026, 3, 1, 9, 5)), "1 марта, 09:05");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Colors, fonts and widget styles from the approved mockups (`docs/PLAN.md`, section 8).
 
 use iced::font::{Family, Weight};
-use iced::widget::{button, container, pick_list, scrollable, slider, text_input};
+use iced::widget::{button, container, pick_list, scrollable, slider, text_editor, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, border, overlay, theme};
 
 pub const INK: Color = Color::from_rgb8(0x0B, 0x0B, 0x0B);
@@ -443,6 +443,82 @@ pub fn scroll(_: &Theme, status: scrollable::Status) -> scrollable::Style {
             shadow: Shadow::default(),
             icon: WHITE,
         },
+    }
+}
+
+// ---- clip settings panel and toast ----
+
+/// The sliding clip settings panel.
+pub fn drawer(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(alpha(PANEL, 0.96).into()),
+        border: line(white(0.1), RADIUS_PANEL),
+        shadow: Shadow {
+            color: alpha(Color::BLACK, 0.5),
+            offset: Vector::new(0.0, 30.0),
+            blur_radius: 80.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Multi-line field, same look as `field_input`.
+pub fn field_editor(_: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let focused = matches!(status, text_editor::Status::Focused { .. });
+    text_editor::Style {
+        background: alpha(INK, 0.45).into(),
+        border: line(white(if focused { 0.4 } else { 0.14 }), 12.0),
+        placeholder: DIM,
+        value: WHITE,
+        selection: white(0.25),
+    }
+}
+
+/// Dashed-looking pill for typing a new tag.
+pub fn tag_input(_: &Theme, status: text_input::Status) -> text_input::Style {
+    let focused = matches!(status, text_input::Status::Focused { .. });
+    text_input::Style {
+        background: Color::TRANSPARENT.into(),
+        border: line(white(if focused { 0.4 } else { 0.2 }), PILL),
+        icon: DIM,
+        placeholder: DIM,
+        value: WHITE,
+        selection: white(0.25),
+    }
+}
+
+/// Small round "x" inside a tag chip.
+pub fn chip_x(_: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: hovered(status).then(|| white(0.12).into()),
+        text_color: SOFT,
+        border: border::rounded(PILL),
+        ..button::Style::default()
+    }
+}
+
+/// Pill at the bottom of the window with a short message.
+pub fn toast(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(alpha(PANEL, 0.92).into()),
+        border: line(white(0.12), PILL),
+        shadow: Shadow {
+            color: alpha(Color::BLACK, 0.45),
+            offset: Vector::new(0.0, 20.0),
+            blur_radius: 50.0,
+        },
+        text_color: Some(WHITE),
+        ..container::Style::default()
+    }
+}
+
+/// Dark glass over a thumbnail, used by the delete confirmation.
+pub fn confirm_scrim(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(alpha(INK, 0.8).into()),
+        border: border::rounded(RADIUS_THUMB),
+        text_color: Some(WHITE),
+        ..container::Style::default()
     }
 }
 

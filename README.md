@@ -17,6 +17,8 @@
 
 </div>
 
+<img src=".github/assets/mascot.webp" align="right" width="220" alt="Capture mascot: a chibi girl with cat ears and a camera" />
+
 Capture is a Windows app that records your screen in the background. Press a hotkey and the last few minutes become a clip. It also does regular recording and screenshots, and keeps everything in a library with its own player.
 
 It doesn't inject anything into game processes. The screen is captured through Windows Graphics Capture.
@@ -108,5 +110,7 @@ Default hotkeys (they work once capture is ready, and you'll be able to change t
 - [FFmpeg](https://ffmpeg.org/) for encoding and thumbnails, used under the LGPL as shared DLLs
 - SQLite for the library index
 - The [Onest](https://github.com/googlefonts/onest) font, under the SIL Open Font License
+
+The mascot artwork is not covered by the GPL. All rights to it are reserved.
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:ff8fab,100:ffd1dc&height=110&section=footer" alt="" width="100%" />

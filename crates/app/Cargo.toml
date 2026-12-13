@@ -1,0 +1,23 @@
+[package]
+name = "app"
+description = "Capture desktop app (iced UI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "capture"
+path = "src/main.rs"
+
+[dependencies]
+capture-core.workspace = true
+iced.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+rfd.workspace = true
+
+[lints]
+workspace = true

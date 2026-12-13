@@ -1,0 +1,371 @@
+//! User settings stored as TOML. Every field has a default, so old or partial files still load.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::paths::default_media_root;
+
+/// Shortest and longest replay buffer, in seconds.
+pub const BUFFER_MIN_SECONDS: u32 = 10;
+pub const BUFFER_MAX_SECONDS: u32 = 60 * 60;
+/// Buffer lengths offered as quick choices, in seconds.
+pub const BUFFER_PRESETS: [u32; 5] = [30, 60, 120, 240, 480];
+/// Volume limits, in percent.
+pub const VOLUME_MAX: u8 = 150;
+/// Storage limit range, in gigabytes.
+pub const LIMIT_MIN_GB: u32 = 5;
+pub const LIMIT_MAX_GB: u32 = 500;
+
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    #[error("cannot read settings file {path}")]
+    Read { path: PathBuf, source: io::Error },
+    #[error("settings file {path} is not valid TOML")]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+    #[error("cannot encode settings")]
+    Encode(#[from] toml::ser::Error),
+    #[error("cannot write settings file {path}")]
+    Write { path: PathBuf, source: io::Error },
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub audio: AudioSettings,
+    pub capture: CaptureSettings,
+    pub storage: StorageSettings,
+    pub hotkeys: HotkeySettings,
+    pub general: GeneralSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    pub mic_enabled: bool,
+    /// Device name; `None` means the Windows default device.
+    pub mic_device: Option<String>,
+    pub mic_volume: u8,
+    pub system_device: Option<String>,
+    pub system_volume: u8,
+    pub noise: NoiseSettings,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            mic_enabled: true,
+            mic_device: None,
+            mic_volume: 100,
+            system_device: None,
+            system_volume: 100,
+            noise: NoiseSettings::default(),
+        }
+    }
+}
+
+/// RNNoise settings for the microphone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoiseSettings {
+    pub enabled: bool,
+    /// Wet/dry mix, 0..=100 percent.
+    pub strength: u8,
+    /// Voice probability below which the mic is muted, 0..=95 percent. 0 turns the gate off.
+    pub voice_threshold: u8,
+    /// How long the gate stays open after speech ends, in milliseconds.
+    pub release_ms: u16,
+}
+
+impl Default for NoiseSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            strength: 85,
+            voice_threshold: 40,
+            release_ms: 250,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureSource {
+    Monitor,
+    Window,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Codec {
+    H264,
+    Hevc,
+    Av1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Container {
+    Mp4,
+    Mkv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFormat {
+    Png,
+    Jpg,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptureSettings {
+    pub buffer_enabled: bool,
+    pub buffer_seconds: u32,
+    pub source: CaptureSource,
+    pub codec: Codec,
+    pub fps: u16,
+    pub quality: Quality,
+    pub container: Container,
+}
+
+impl Default for CaptureSettings {
+    fn default() -> Self {
+        Self {
+            buffer_enabled: true,
+            buffer_seconds: 120,
+            source: CaptureSource::Monitor,
+            codec: Codec::H264,
+            fps: 60,
+            quality: Quality::High,
+            container: Container::Mp4,
+        }
+    }
+}
+
+impl Quality {
+    /// Approximate video bitrate at 1080p, in megabits per second.
+    pub fn bitrate_mbps(self) -> u32 {
+        match self {
+            Self::Low => 6,
+            Self::Medium => 10,
+            Self::High => 20,
+        }
+    }
+}
+
+impl CaptureSettings {
+    /// Rough disk size of the replay buffer, in megabytes.
+    pub fn buffer_size_mb(&self) -> u32 {
+        self.buffer_seconds * self.quality.bitrate_mbps() / 8
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StorageSettings {
+    pub clips_dir: PathBuf,
+    pub screenshots_dir: PathBuf,
+    pub discord_dir: PathBuf,
+    pub buffer_dir: PathBuf,
+    pub limit_enabled: bool,
+    pub limit_gb: u32,
+    pub screenshot_format: ImageFormat,
+}
+
+impl Default for StorageSettings {
+    fn default() -> Self {
+        let root = default_media_root();
+        Self {
+            screenshots_dir: root.join("Screenshots"),
+            discord_dir: root.join("Discord"),
+            buffer_dir: root.join(".buffer"),
+            clips_dir: root,
+            limit_enabled: true,
+            limit_gb: 50,
+            screenshot_format: ImageFormat::Png,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeySettings {
+    pub save_clip: String,
+    pub toggle_recording: String,
+    pub screenshot: String,
+}
+
+impl Default for HotkeySettings {
+    fn default() -> Self {
+        Self {
+            save_clip: "Alt+F10".into(),
+            toggle_recording: "Alt+F9".into(),
+            screenshot: "Alt+F1".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralSettings {
+    pub autostart: bool,
+    pub close_to_tray: bool,
+    pub sound_on_save: bool,
+    pub notify_on_save: bool,
+    pub copy_discord_export: bool,
+    pub preview_sound: bool,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            autostart: true,
+            close_to_tray: true,
+            sound_on_save: true,
+            notify_on_save: false,
+            copy_discord_export: true,
+            preview_sound: true,
+        }
+    }
+}
+
+impl Settings {
+    /// Reads settings from `path`. A missing file gives the defaults.
+    pub fn load(path: &Path) -> Result<Self, SettingsError> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(source) => {
+                return Err(SettingsError::Read {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        };
+        let mut settings: Self = toml::from_str(&text).map_err(|source| SettingsError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        settings.sanitize();
+        Ok(settings)
+    }
+
+    /// Writes settings to `path` through a temporary file, so a crash never leaves half a file.
+    pub fn save(&self, path: &Path) -> Result<(), SettingsError> {
+        let text = toml::to_string_pretty(self)?;
+        let write_err = |source| SettingsError::Write {
+            path: path.to_path_buf(),
+            source,
+        };
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(write_err)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, text).map_err(write_err)?;
+        fs::rename(&tmp, path).map_err(write_err)
+    }
+
+    /// Pulls out-of-range values back into their allowed range.
+    pub fn sanitize(&mut self) {
+        let audio = &mut self.audio;
+        audio.mic_volume = audio.mic_volume.min(VOLUME_MAX);
+        audio.system_volume = audio.system_volume.min(VOLUME_MAX);
+        audio.noise.strength = audio.noise.strength.min(100);
+        audio.noise.voice_threshold = audio.noise.voice_threshold.min(95);
+        audio.noise.release_ms = audio.noise.release_ms.min(1000);
+
+        let capture = &mut self.capture;
+        capture.buffer_seconds = capture
+            .buffer_seconds
+            .clamp(BUFFER_MIN_SECONDS, BUFFER_MAX_SECONDS);
+        capture.fps = capture.fps.clamp(24, 240);
+
+        let storage = &mut self.storage;
+        storage.limit_gb = storage.limit_gb.clamp(LIMIT_MIN_GB, LIMIT_MAX_GB);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = Settings::load(&dir.path().join("none.toml")).unwrap();
+        assert_eq!(loaded, Settings::default());
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("config.toml");
+        let mut settings = Settings::default();
+        settings.capture.buffer_seconds = 900;
+        settings.hotkeys.save_clip = "Ctrl+Shift+S".into();
+        settings.storage.screenshot_format = ImageFormat::Jpg;
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn partial_file_keeps_other_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[capture]\nfps = 144\n").unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.capture.fps, 144);
+        assert_eq!(loaded.capture.buffer_seconds, 120);
+        assert_eq!(loaded.audio, AudioSettings::default());
+    }
+
+    #[test]
+    fn out_of_range_values_are_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "[capture]\nbuffer_seconds = 99999\n[audio]\nmic_volume = 250\n[storage]\nlimit_gb = 1\n",
+        )
+        .unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.capture.buffer_seconds, BUFFER_MAX_SECONDS);
+        assert_eq!(loaded.audio.mic_volume, VOLUME_MAX);
+        assert_eq!(loaded.storage.limit_gb, LIMIT_MIN_GB);
+    }
+
+    #[test]
+    fn broken_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "this is = = not toml").unwrap();
+        assert!(matches!(
+            Settings::load(&path),
+            Err(SettingsError::Parse { .. })
+        ));
+    }
+
+    #[test]
+    fn buffer_size_follows_quality() {
+        let mut capture = CaptureSettings::default();
+        assert_eq!(capture.buffer_size_mb(), 300);
+        capture.quality = Quality::Medium;
+        assert_eq!(capture.buffer_size_mb(), 150);
+    }
+}

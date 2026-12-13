@@ -100,7 +100,7 @@ Default hotkeys (they work once capture is ready, and you'll be able to change t
 ## Built with
 
 <p align="center">
-  <a href="https://skillicons.dev"><img src="https://skillicons.dev/icons?i=rust,windows,sqlite,visualstudio,git" alt="Rust, Windows, SQLite, Visual Studio, Git" /></a>
+  <a href="https://skillicons.dev"><img src="https://skillicons.dev/icons?i=rust,windows,sqlite,vscode,git" alt="Rust, Windows, SQLite, VS Code, Git" /></a>
 </p>
 
 - [iced](https://github.com/iced-rs/iced) for the UI

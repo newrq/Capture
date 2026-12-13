@@ -1,16 +1,12 @@
-# ============================================================
-# Capture — .gitignore
-# Проект open source: всё, что попадает в репозиторий, видят все.
-# Перед коммитом проверяй `git status`.
-# ============================================================
+# Capture .gitignore
 
-# ---------- Документы (все .md — только локально) ----------
+# Docs (kept local)
 *.md
 
-# ---------- Rust / Cargo ----------
+# Rust / Cargo
 /target/
 **/target/
-# Cargo.lock НЕ игнорируем: это приложение, сборки должны быть воспроизводимыми.
+# Cargo.lock is committed on purpose (this is an app).
 **/*.rs.bk
 *.pdb
 *.profraw
@@ -19,7 +15,7 @@
 lcov.info
 tarpaulin-report.*
 
-# ---------- Сборка / установщик ----------
+# Build / installer
 /dist/
 /out/
 /build/
@@ -29,7 +25,7 @@ tarpaulin-report.*
 *.wixpdb
 /installer/output/
 
-# ---------- FFmpeg и прочие бинарники (ставятся отдельно, не храним в git) ----------
+# FFmpeg and other binaries
 *.dll
 *.lib
 *.exp
@@ -40,7 +36,7 @@ tarpaulin-report.*
 /vendor/ffmpeg/
 /third_party/ffmpeg/
 
-# ---------- Пользовательские данные и медиа (клипы, записи, скриншоты) ----------
+# Media and user data
 *.mp4
 *.mkv
 *.mov
@@ -60,7 +56,7 @@ tarpaulin-report.*
 /thumbnails/
 /screenshots/
 
-# ---------- Локальные БД, логи, кэш, временные файлы ----------
+# Databases, logs, cache, temp files
 *.db
 *.db-journal
 *.db-shm
@@ -78,7 +74,7 @@ tarpaulin-report.*
 /tmp/
 /.cache/
 
-# ---------- Секреты и локальные конфиги ----------
+# Secrets and local config
 .env
 .env.*
 !.env.example
@@ -94,7 +90,7 @@ credentials.*
 *.local.toml
 config.local.*
 
-# ---------- IDE / редакторы ----------
+# IDE / editors
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
@@ -110,14 +106,14 @@ config.local.*
 *.userosscache
 *.sln.docstates
 
-# ---------- Локальные настройки инструментов ----------
+# Local tool settings
 .claude/settings.local.json
 .claude/worktrees/
 .codex/
 .aider*
 .cursor/
 
-# ---------- ОС ----------
+# OS files
 # Windows
 Thumbs.db
 Thumbs.db:encryptable

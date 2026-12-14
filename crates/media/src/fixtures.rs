@@ -165,6 +165,31 @@ pub fn write_clip(
     fps: i32,
     tracks: &[(&str, f32)],
 ) -> Result<(), MediaError> {
+    write_clip_as(path, seconds, width, height, fps, tracks, false)
+}
+
+/// Like [`write_clip`], laid out like the app's recordings: a fragment per keyframe (one second),
+/// in which all pictures come before the sound of that second.
+pub fn write_fragmented_clip(
+    path: &Path,
+    seconds: u32,
+    width: u32,
+    height: u32,
+    fps: i32,
+    tracks: &[(&str, f32)],
+) -> Result<(), MediaError> {
+    write_clip_as(path, seconds, width, height, fps, tracks, true)
+}
+
+fn write_clip_as(
+    path: &Path,
+    seconds: u32,
+    width: u32,
+    height: u32,
+    fps: i32,
+    tracks: &[(&str, f32)],
+    fragmented: bool,
+) -> Result<(), MediaError> {
     use ffmpeg_next::format::Sample;
     use ffmpeg_next::format::sample::Type;
     use ffmpeg_next::{ChannelLayout, Dictionary};
@@ -217,7 +242,13 @@ pub fn write_clip(
         st.set_metadata(meta);
         aencs.push(enc);
     }
-    octx.write_header()?;
+    if fragmented {
+        let mut options = Dictionary::new();
+        options.set("movflags", "+frag_keyframe+empty_moov+default_base_moof");
+        octx.write_header_with(options)?;
+    } else {
+        octx.write_header()?;
+    }
     let bases: Vec<Rational> = octx.streams().map(|s| s.time_base()).collect();
 
     let frames = i64::from(seconds) * i64::from(fps);

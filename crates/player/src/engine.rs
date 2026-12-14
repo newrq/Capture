@@ -18,6 +18,10 @@ use crate::{Cmd, Info, Options, PlayerError, Shared, VideoFrame};
 
 /// Decoded pictures kept ahead of the clock.
 const FRAMES_AHEAD: usize = 6;
+/// Most decoded pictures kept; past this, video packets wait undecoded (they are small).
+const FRAMES_MAX: usize = FRAMES_AHEAD * 8;
+/// Most video packets waiting undecoded: about 8 s at 120 fps.
+const HELD_MAX: usize = 1024;
 /// Audio decoded ahead of what was sent to the speakers.
 const AUDIO_AHEAD: i64 = RATE / 2;
 /// Sound queued in the device: 100 ms.
@@ -51,6 +55,11 @@ struct Engine {
     audio: Vec<AudioTrack>,
     bufs: Vec<(TrackBuf, f32)>,
     frames: VecDeque<VideoFrame>,
+    /// Video packets read but not decoded yet. Our recordings keep a second of pictures before
+    /// that second's sound; holding them lets the reader get to the sound in time.
+    held: VecDeque<ffmpeg_next::Packet>,
+    /// The file is read to the end but the video decoder still has held packets to finish.
+    video_eof_pending: bool,
     /// Time of the picture on screen.
     shown: Option<f64>,
     clock: Clock,
@@ -138,6 +147,8 @@ impl Engine {
             audio,
             bufs,
             frames: VecDeque::new(),
+            held: VecDeque::new(),
+            video_eof_pending: false,
             shown: None,
             clock: Clock::new(0.0, Instant::now()),
             eof: false,
@@ -245,6 +256,8 @@ impl Engine {
             *buf = TrackBuf::new(pos);
         }
         self.frames.clear();
+        self.held.clear();
+        self.video_eof_pending = false;
         self.eof = false;
         self.ended = false;
         self.target = Some(t);
@@ -264,8 +277,11 @@ impl Engine {
         }
         // Decode until the next picture is there (a few packets at most).
         for _ in 0..200 {
-            if self.frames.iter().any(|f| f.time > current + 1e-6) || self.eof {
+            if self.frames.iter().any(|f| f.time > current + 1e-6) || self.video_done() {
                 break;
+            }
+            if self.decode_held() {
+                continue;
             }
             if self.read_packet().is_err() {
                 break;
@@ -290,13 +306,18 @@ impl Engine {
             .unwrap_or(i64::MAX)
     }
 
-    /// Reads one packet when pictures or sound run low. `true` when it did some work.
+    /// Decodes one held video packet or reads one packet when pictures or sound run low.
+    /// `true` when it did some work.
     fn decode_ahead(&mut self) -> Result<bool, PlayerError> {
+        if self.frames.len() < FRAMES_MAX && self.decode_held() {
+            return Ok(true);
+        }
         if self.eof {
             return Ok(false);
         }
-        let need = self.frames.len() < FRAMES_AHEAD || self.audio_ahead() < AUDIO_AHEAD;
-        let room = self.frames.len() < FRAMES_AHEAD * 8 && self.audio_ahead() < AUDIO_AHEAD * 8;
+        let pictures = self.frames.len() + self.held.len();
+        let need = pictures < FRAMES_AHEAD || self.audio_ahead() < AUDIO_AHEAD;
+        let room = self.held.len() < HELD_MAX && self.audio_ahead() < AUDIO_AHEAD * 8;
         if !(need && room) {
             return Ok(false);
         }
@@ -304,14 +325,44 @@ impl Engine {
         Ok(true)
     }
 
+    /// Decodes the oldest held video packet (or ends the video once they are all done).
+    fn decode_held(&mut self) -> bool {
+        if let Some(packet) = self.held.pop_front() {
+            self.decode_video(Some(&packet));
+            return true;
+        }
+        if self.video_eof_pending {
+            self.video_eof_pending = false;
+            self.decode_video(None);
+            return true;
+        }
+        false
+    }
+
+    fn decode_video(&mut self, packet: Option<&ffmpeg_next::Packet>) {
+        match packet {
+            Some(packet) => self.video.send(packet),
+            None => self.video.send_eof(),
+        }
+        while let Some(frame) = self.video.receive() {
+            self.frames.push_back(frame);
+        }
+    }
+
+    /// Every picture of the file is decoded.
+    fn video_done(&self) -> bool {
+        self.eof && self.held.is_empty() && !self.video_eof_pending
+    }
+
     fn read_packet(&mut self) -> Result<(), PlayerError> {
         let next = self.input.packets().next().map(|(s, p)| (s.index(), p));
         match next {
             Some((index, packet)) => {
                 if index == self.video.index {
-                    self.video.send(&packet);
-                    while let Some(frame) = self.video.receive() {
-                        self.frames.push_back(frame);
+                    if self.held.is_empty() && self.frames.len() < FRAMES_MAX {
+                        self.decode_video(Some(&packet));
+                    } else {
+                        self.held.push_back(packet);
                     }
                 } else if let Some(k) = self.audio.iter().position(|t| t.index == index) {
                     let buf = &mut self.bufs[k].0;
@@ -321,9 +372,10 @@ impl Engine {
             }
             None => {
                 self.eof = true;
-                self.video.send_eof();
-                while let Some(frame) = self.video.receive() {
-                    self.frames.push_back(frame);
+                if self.held.is_empty() {
+                    self.decode_video(None);
+                } else {
+                    self.video_eof_pending = true;
                 }
                 for (k, track) in self.audio.iter_mut().enumerate() {
                     track.send_eof();
@@ -349,7 +401,7 @@ impl Engine {
             let ready = self
                 .frames
                 .front()
-                .is_some_and(|f| f.time >= target - half || self.eof);
+                .is_some_and(|f| f.time >= target - half || self.video_done());
             if ready && let Some(f) = self.frames.pop_front() {
                 self.target = None;
                 self.shown = Some(f.time);
@@ -439,7 +491,7 @@ impl Engine {
             self.clock.start(Instant::now());
             return;
         }
-        let drained = self.eof && self.frames.is_empty() && self.target.is_none();
+        let drained = self.video_done() && self.frames.is_empty() && self.target.is_none();
         if drained && self.clock.running() && pos >= self.info.duration - 0.05 {
             if self.options.repeat {
                 self.seek(0.0);
@@ -452,5 +504,51 @@ impl Engine {
                 shared.status(|s| s.ended = true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Our recordings keep a second of pictures before that second's sound. At 120 fps that is
+    /// far more pictures than the player decodes ahead; the sound must still be reached in time.
+    #[test]
+    fn sound_is_reached_when_a_fragment_starts_with_many_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rec.mp4");
+        media::fixtures::write_fragmented_clip(
+            &path,
+            3,
+            160,
+            90,
+            120,
+            &[("Mix", 440.0), ("Game", 440.0), ("Microphone", 660.0)],
+        )
+        .unwrap();
+        let mut engine = Engine::open(
+            &path,
+            Options {
+                autoplay: false,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(engine.info.layout, Layout::GameMic { .. }));
+        for _ in 0..10_000 {
+            if !engine.decode_ahead().unwrap() {
+                break;
+            }
+        }
+        assert!(
+            engine.audio_ahead() >= AUDIO_AHEAD,
+            "sound decoded ahead: {} samples",
+            engine.audio_ahead()
+        );
+        assert!(
+            engine.frames.len() <= FRAMES_AHEAD * 8,
+            "{} pictures",
+            engine.frames.len()
+        );
     }
 }

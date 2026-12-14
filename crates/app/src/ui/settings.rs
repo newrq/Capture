@@ -7,7 +7,7 @@ use capture_core::settings::{
 use iced::font::Weight;
 use iced::widget::{
     Space, button, column, container, pick_list, responsive, row, scrollable, slider, space, stack,
-    text, text_input,
+    text, text_input, tooltip,
 };
 use iced::{Alignment, Element, Length, Padding};
 
@@ -15,13 +15,14 @@ use library::query::{Usage, total_size, usage_level};
 use media::{EncoderSupport, VideoCodec};
 
 use super::devices::{self, Choice};
+use super::icons::{self, icon};
 use super::keys::Issue;
 use super::library::window_bar;
 use super::theme::{self, DIM, MUTED, SOFT};
 use super::widgets::{
     bar, caption, choices, divider, h2, help, label_value, meter, section, switch_row, warning,
 };
-use super::{AnimKey, App, Folder, Hotkey, Message, Tab, Toggle, strings};
+use super::{AnimKey, App, Folder, Hotkey, Message, Tab, Toggle, same_folder, strings};
 
 /// Room left on the buffer drive besides the buffer itself, in bytes.
 const BUFFER_SPARE: u64 = 1024 * 1024 * 1024;
@@ -558,19 +559,21 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
                 info = info.push(container(line).padding(iced::padding::top(6)));
             }
         }
-        folders = folders.push(divider()).push(
-            row![
-                info,
-                button(text(strings::CHANGE))
-                    .height(36)
-                    .padding([8, 14])
-                    .style(theme::outline)
-                    .on_press(Message::PickFolder(folder)),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .padding([10, 0]),
+        let mut line = row![info].spacing(8).align_y(Alignment::Center);
+        let default = folder.default_in(&app.default_storage);
+        if !same_folder(app.folder(folder), default) {
+            line = line.push(reset_folder_button(folder, default));
+        }
+        line = line.push(
+            button(text(strings::CHANGE))
+                .height(36)
+                .padding([8, 14])
+                .style(theme::outline)
+                .on_press(Message::PickFolder(folder)),
         );
+        folders = folders
+            .push(divider())
+            .push(container(line).padding([10, 0]));
     }
 
     let used = total_size(&app.items);
@@ -644,6 +647,30 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
     .spacing(14);
 
     pair(wide, section(folders), section(limit))
+}
+
+/// Round "↺" button that puts a folder back to its default; the tooltip shows where.
+/// The default goes through the same write check as a folder picked in the dialog.
+fn reset_folder_button<'a>(folder: Folder, default: &std::path::Path) -> Element<'a, Message> {
+    let reset = button(
+        container(icon(icons::RESET, 16.0, theme::WHITE))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(36)
+    .height(36)
+    .padding(0)
+    .style(theme::outline)
+    .on_press(Message::FolderPicked(folder, Some(default.to_path_buf())));
+    let bubble = container(
+        text(strings::reset_folder(&default.display().to_string()))
+            .size(12)
+            .line_height(1.5),
+    )
+    .padding([10, 12])
+    .max_width(320)
+    .style(theme::tooltip);
+    tooltip(reset, bubble, tooltip::Position::Top).gap(8).into()
 }
 
 // ---- Keys ----

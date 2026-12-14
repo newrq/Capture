@@ -130,6 +130,10 @@ pub const FOLDER_SHOTS: &str = "Скриншоты";
 pub const FOLDER_DISCORD: &str = "Экспорт для Discord";
 pub const FOLDER_BUFFER: &str = "Временный буфер";
 pub const CHANGE: &str = "Изменить";
+
+pub fn reset_folder(default: &str) -> String {
+    format!("Вернуть папку по умолчанию:\n{default}")
+}
 pub const LIMIT: &str = "Лимит места под клипы";
 pub const LIMIT_TIP: &str = "Когда клипы займут больше лимита, покажем предупреждение и список старых клипов, которые можно удалить. Сами мы ничего не удаляем, избранные клипы в список не попадают.";
 pub const NOT_MORE_THAN: &str = "Не больше";

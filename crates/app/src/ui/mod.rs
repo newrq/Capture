@@ -22,7 +22,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub use capture_core::settings::Hotkey;
-use capture_core::settings::{CaptureSource, Codec, Container, ImageFormat, Quality};
+use capture_core::settings::{
+    CaptureSource, Codec, Container, ImageFormat, Quality, StorageSettings,
+};
 use capture_core::{AppPaths, Settings};
 use iced::keyboard::{self, Key, key::Named};
 use iced::mouse::Interaction;
@@ -204,6 +206,28 @@ impl Folder {
             Self::Buffer => &mut s.storage.buffer_dir,
         }
     }
+
+    /// The folder this setting has out of the box, taken from `defaults`.
+    pub fn default_in(self, defaults: &StorageSettings) -> &std::path::Path {
+        match self {
+            Self::Clips => &defaults.clips_dir,
+            Self::Screenshots => &defaults.screenshots_dir,
+            Self::Discord => &defaults.discord_dir,
+            Self::Buffer => &defaults.buffer_dir,
+        }
+    }
+}
+
+/// Whether two folder paths point to the same place, ignoring case, slashes and a
+/// trailing separator (config files may spell paths either way).
+pub fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let key = |p: &std::path::Path| {
+        shell_path(p)
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    key(a) == key(b)
 }
 
 /// Keys of the running UI transitions.
@@ -351,6 +375,8 @@ pub struct App {
     codec_tip: String,
     buffer_disk: Option<platform::DiskInfo>,
     cleanup: Option<cleanup::Cleanup>,
+    /// Out-of-the-box folders; read once, the view compares against them every frame.
+    default_storage: StorageSettings,
     batch: Option<cleanup::Batch>,
     /// The "over the limit" toast shows once per launch.
     limit_warned: bool,
@@ -402,6 +428,7 @@ impl App {
             codec_tip: strings::CODEC_TIP.to_owned(),
             buffer_disk: None,
             cleanup: None,
+            default_storage: StorageSettings::default(),
             batch: None,
             limit_warned: false,
             confirm: None,
@@ -1258,6 +1285,7 @@ mod tests {
     use super::*;
     use iced::keyboard::Modifiers;
     use iced::keyboard::key::{Code, Physical};
+    use std::path::Path;
 
     #[test]
     fn shell_path_uses_backslashes() {
@@ -1286,6 +1314,25 @@ mod tests {
             hotkey_text(&key, code(Code::KeyS), mods).as_deref(),
             Some("Ctrl+Shift+S")
         );
+    }
+
+    #[test]
+    fn same_folder_ignores_case_and_slashes() {
+        let a = Path::new("C:/Users/Me/Videos/Capture");
+        assert!(same_folder(a, Path::new(r"c:\users\me\videos\capture\")));
+        assert!(!same_folder(a, Path::new(r"D:\Projects")));
+    }
+
+    #[test]
+    fn each_folder_has_its_own_default() {
+        let defaults = StorageSettings::default();
+        assert_eq!(Folder::Buffer.default_in(&defaults), defaults.buffer_dir);
+        assert_eq!(Folder::Clips.default_in(&defaults), defaults.clips_dir);
+        assert_eq!(
+            Folder::Screenshots.default_in(&defaults),
+            defaults.screenshots_dir
+        );
+        assert_eq!(Folder::Discord.default_in(&defaults), defaults.discord_dir);
     }
 
     #[test]

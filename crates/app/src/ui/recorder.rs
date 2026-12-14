@@ -13,30 +13,40 @@ use iced::Task;
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
 use media::EncoderSupport;
-use platform::{Callbacks, HotkeyListener};
+use platform::{Callbacks, HotkeyListener, Tray, TrayIcons, TrayTexts};
 use replay::{AudioConfig, CaptureChoice, Command, Engine, EngineConfig, NoiseConfig};
 
 use super::{Message, background, settings::video_codec, strings};
+use crate::icon_art;
 
 /// Channels the background threads use to reach the UI.
 #[derive(Clone)]
 pub struct Bridge {
     events: mpsc::UnboundedSender<Message>,
     hotkeys: Option<Arc<HotkeyListener>>,
+    pub tray: Option<Arc<Tray>>,
 }
 
 impl fmt::Debug for Bridge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Bridge")
             .field("hotkeys", &self.hotkeys.is_some())
+            .field("tray", &self.tray.is_some())
             .finish()
     }
 }
 
-/// The subscription that owns the hotkey thread and forwards engine events.
-pub fn bridge() -> impl Stream<Item = Message> {
+/// The subscription that owns the hotkey and tray threads and forwards engine events.
+/// `key` names this app instance, so a second launch can find the tray and wake it.
+#[allow(
+    clippy::ptr_arg,
+    reason = "Subscription::run_with hands over its data as &String"
+)]
+pub fn bridge(key: &String) -> impl Stream<Item = Message> + use<> {
+    let key = key.clone();
     iced::stream::channel(32, async move |mut output| {
         let (tx, mut rx) = mpsc::unbounded();
+        let tray = start_tray(&key, tx.clone());
         let (pressed, registered) = (tx.clone(), tx.clone());
         let hotkeys = HotkeyListener::start(Callbacks {
             pressed: Box::new(move |id| {
@@ -52,6 +62,7 @@ pub fn bridge() -> impl Stream<Item = Message> {
         let bridge = Bridge {
             events: tx,
             hotkeys,
+            tray,
         };
         if output.send(Message::RecorderReady(bridge)).await.is_err() {
             return;
@@ -62,6 +73,41 @@ pub fn bridge() -> impl Stream<Item = Message> {
             }
         }
     })
+}
+
+fn start_tray(key: &str, events: mpsc::UnboundedSender<Message>) -> Option<Arc<Tray>> {
+    let size = 32;
+    let image = |recording| {
+        icon_art::render(size, recording)
+            .map(|rgba| icon_art::dib(size, &rgba))
+            .map_err(|err| tracing::error!(error = %err, "the tray icon picture is broken"))
+            .ok()
+    };
+    let icons = TrayIcons {
+        idle: image(false)?,
+        recording: image(true)?,
+        size,
+    };
+    let texts = TrayTexts {
+        tooltip: strings::APP_NAME.to_owned(),
+        open: strings::TRAY_OPEN.to_owned(),
+        save_clip: strings::SAVE_CLIP.to_owned(),
+        record_start: strings::RECORD_START.to_owned(),
+        record_stop: strings::TRAY_RECORD_STOP.to_owned(),
+        screenshot: strings::TRAY_SCREENSHOT.to_owned(),
+        quit: strings::TRAY_QUIT.to_owned(),
+    };
+    Tray::start(
+        key,
+        texts,
+        icons,
+        Box::new(move |event| {
+            let _ = events.unbounded_send(Message::Tray(event));
+        }),
+    )
+    .map_err(|err| tracing::error!(error = %err, "the tray icon is not available"))
+    .ok()
+    .map(Arc::new)
 }
 
 /// Hotkey ids for `RegisterHotKey`: the index in [`Hotkey::ALL`] plus one.
@@ -79,9 +125,14 @@ pub fn hotkey_of(id: i32) -> Option<Hotkey> {
 }
 
 /// What the engine should run with, or `None` when it should not run.
-pub fn engine_config(settings: &Settings, support: &EncoderSupport) -> Option<EngineConfig> {
+/// It runs while the buffer is on or a regular recording goes on.
+pub fn engine_config(
+    settings: &Settings,
+    support: &EncoderSupport,
+    recording: bool,
+) -> Option<EngineConfig> {
     let capture = &settings.capture;
-    if !capture.buffer_enabled {
+    if !capture.buffer_enabled && !recording {
         return None;
     }
     let encoder = support.get(video_codec(capture.codec))?;
@@ -92,6 +143,7 @@ pub fn engine_config(settings: &Settings, support: &EncoderSupport) -> Option<En
         encoder: encoder.to_owned(),
         fps: u32::from(capture.fps),
         bitrate: u64::from(capture.quality.bitrate_mbps()) * 1_000_000,
+        buffer_enabled: capture.buffer_enabled,
         buffer_seconds: capture.buffer_seconds,
         buffer_dir: storage.buffer_dir.clone(),
         clips_dir: storage.clips_dir.clone(),
@@ -99,6 +151,7 @@ pub fn engine_config(settings: &Settings, support: &EncoderSupport) -> Option<En
         screenshots_dir: storage.screenshots_dir.clone(),
         screenshot_format: storage.screenshot_format,
         clip_prefix: strings::CLIP_PREFIX.to_owned(),
+        recording_prefix: strings::RECORDING_PREFIX.to_owned(),
         screenshot_prefix: strings::SCREENSHOT_PREFIX.to_owned(),
         audio: AudioConfig {
             system_device: audio.system_device.clone(),
@@ -147,6 +200,8 @@ pub struct Recorder {
     /// Combos sent to the hotkey thread, and those it got from Windows.
     wanted_keys: Option<Vec<(i32, Combo)>>,
     held: Vec<Combo>,
+    /// A regular recording is wanted: told to every engine that starts, and no restarts meanwhile.
+    recording: bool,
 }
 
 impl Recorder {
@@ -162,6 +217,33 @@ impl Recorder {
                 true
             }
             None => false,
+        }
+    }
+
+    pub fn tray(&self) -> Option<&Tray> {
+        self.bridge.as_ref()?.tray.as_deref()
+    }
+
+    /// Stops the engine and waits for it, so a recording in progress is closed properly.
+    /// Only for quitting: it blocks the UI thread for a moment.
+    pub fn shutdown(&mut self) {
+        self.recording = false;
+        self.config = None;
+        drop(self.engine.take());
+    }
+
+    /// Starts or stops the regular recording; an engine that is not running yet gets it on start.
+    pub fn set_recording(&mut self, on: bool) {
+        if self.recording == on {
+            return;
+        }
+        self.recording = on;
+        if let Some(engine) = &self.engine {
+            engine.send(if on {
+                Command::StartRecording
+            } else {
+                Command::StopRecording
+            });
         }
     }
 
@@ -182,6 +264,10 @@ impl Recorder {
                     return self.stop();
                 };
                 if replay::needs_restart(current, &config) {
+                    if self.recording {
+                        // A restart would cut the recording: it waits until the recording stops.
+                        return Task::none();
+                    }
                     tracing::info!("capture settings changed, restarting the engine");
                     return self.stop();
                 }
@@ -215,6 +301,9 @@ impl Recorder {
                     });
                 if let Err(err) = forward {
                     tracing::error!(error = %err, "cannot forward engine events");
+                }
+                if self.recording {
+                    engine.send(Command::StartRecording);
                 }
                 self.engine = Some(engine);
                 self.config = Some(config);
@@ -299,14 +388,18 @@ mod tests {
     fn buffer_off_means_no_engine() {
         let mut settings = Settings::default();
         settings.capture.buffer_enabled = false;
-        assert!(engine_config(&settings, &support()).is_none());
+        assert!(engine_config(&settings, &support(), false).is_none());
+        // A regular recording runs the engine anyway, without the buffer.
+        let config = engine_config(&settings, &support(), true).unwrap();
+        assert!(!config.buffer_enabled);
+        assert_eq!(config.recording_prefix, "Запись");
     }
 
     #[test]
     fn missing_encoder_means_no_engine() {
         let mut settings = Settings::default();
         settings.capture.codec = capture_core::settings::Codec::Hevc;
-        assert!(engine_config(&settings, &support()).is_none());
+        assert!(engine_config(&settings, &support(), false).is_none());
     }
 
     #[test]
@@ -314,7 +407,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.capture.source = CaptureSource::Window;
         settings.audio.mic_volume = 150;
-        let config = engine_config(&settings, &support()).unwrap();
+        let config = engine_config(&settings, &support(), false).unwrap();
         assert_eq!(config.encoder, "h264_nvenc");
         assert_eq!(config.source, CaptureChoice::ActiveGame);
         assert_eq!(config.bitrate, 20_000_000);
@@ -325,19 +418,19 @@ mod tests {
     #[test]
     fn volume_change_needs_no_restart_but_codec_does() {
         let settings = Settings::default();
-        let a = engine_config(&settings, &support()).unwrap();
+        let a = engine_config(&settings, &support(), false).unwrap();
         let mut louder = settings.clone();
         louder.audio.system_volume = 50;
         louder.capture.buffer_seconds = 600;
         assert!(!replay::needs_restart(
             &a,
-            &engine_config(&louder, &support()).unwrap()
+            &engine_config(&louder, &support(), false).unwrap()
         ));
         let mut faster = settings;
         faster.capture.fps = 30;
         assert!(replay::needs_restart(
             &a,
-            &engine_config(&faster, &support()).unwrap()
+            &engine_config(&faster, &support(), false).unwrap()
         ));
     }
 

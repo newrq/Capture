@@ -2,11 +2,13 @@
 //!
 //! The [`Engine`] captures the screen and sound on its own threads, keeps the last minutes as
 //! segment files on disk ([`ring`]) and, on [`Command::SaveClip`], copies them into a clip file
-//! without re-encoding ([`clip`]).
+//! without re-encoding ([`clip`]). [`Command::StartRecording`] writes everything from then on
+//! into its own file until [`Command::StopRecording`].
 
 pub mod clip;
 mod engine;
 mod naming;
+mod record;
 pub mod ring;
 pub mod segment;
 mod shot;
@@ -18,6 +20,7 @@ use std::path::PathBuf;
 pub use audio::NoiseConfig;
 pub use capture_core::settings::{Container, ImageFormat};
 pub use engine::{Command, Engine, EngineEvent, Failure, FailureKind};
+pub use record::{recording_path, recover_recordings};
 pub use shot::screenshot_once;
 
 use thiserror::Error;
@@ -74,14 +77,17 @@ pub struct EngineConfig {
     pub fps: u32,
     /// Video bits per second.
     pub bitrate: u64,
+    /// Whether the replay buffer keeps the last minutes; off, the engine runs only to record.
+    pub buffer_enabled: bool,
     pub buffer_seconds: u32,
     pub buffer_dir: PathBuf,
     pub clips_dir: PathBuf,
     pub container: Container,
     pub screenshots_dir: PathBuf,
     pub screenshot_format: ImageFormat,
-    /// File name starts, in the interface language ("Клип", "Скриншот").
+    /// File name starts, in the interface language ("Клип", "Запись", "Скриншот").
     pub clip_prefix: String,
+    pub recording_prefix: String,
     pub screenshot_prefix: String,
     pub audio: AudioConfig,
 }

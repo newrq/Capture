@@ -905,11 +905,43 @@ fn general(app: &App) -> Element<'_, Message> {
             list = list.push(divider());
         }
     }
+    let link = |label: &'static str, message: Message| {
+        button(text(label))
+            .height(36)
+            .padding([8, 14])
+            .style(theme::outline)
+            .on_press(message)
+    };
+    let about = column![
+        container(h2(strings::ABOUT)).padding(iced::padding::bottom(10)),
+        divider(),
+        container(
+            column![
+                text(strings::about_version(env!("CARGO_PKG_VERSION"))),
+                caption(strings::ABOUT_LICENSE),
+            ]
+            .spacing(4)
+        )
+        .padding([12, 0]),
+        row![
+            link(strings::ABOUT_SOURCE, Message::OpenSourcePage),
+            link(strings::ABOUT_LICENSES, Message::OpenLicenses),
+            link(strings::ABOUT_LOGS, Message::OpenLogs),
+        ]
+        .spacing(8),
+    ];
     container(
-        container(list)
-            .padding([10, 22])
-            .width(Length::Fill)
-            .style(theme::glass(theme::RADIUS_SECTION)),
+        column![
+            container(list)
+                .padding([10, 22])
+                .width(Length::Fill)
+                .style(theme::glass(theme::RADIUS_SECTION)),
+            container(about)
+                .padding([20, 22])
+                .width(Length::Fill)
+                .style(theme::glass(theme::RADIUS_SECTION)),
+        ]
+        .spacing(16),
     )
     .max_width(NARROW)
     .into()

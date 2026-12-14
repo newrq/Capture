@@ -27,7 +27,7 @@ pub fn extension(container: Container) -> &'static str {
     }
 }
 
-fn muxer(container: Container) -> &'static str {
+pub(crate) fn muxer(container: Container) -> &'static str {
     match container {
         Container::Mp4 => "mp4",
         Container::Mkv => "matroska",

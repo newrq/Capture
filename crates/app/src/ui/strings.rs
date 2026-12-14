@@ -249,8 +249,7 @@ pub const QUALITY_LOW: &str = "Низкое";
 pub const QUALITY_MEDIUM: &str = "Среднее";
 pub const QUALITY_HIGH: &str = "Высокое";
 pub const CONTAINER: &str = "Контейнер";
-pub const CONTAINER_TIP: &str =
-    "MP4 открывается везде. MKV не испортится, если игра или компьютер упадут во время записи.";
+pub const CONTAINER_TIP: &str = "MP4 открывается везде, MKV удобнее для монтажа. Запись в обоих форматах переживёт падение игры или компьютера: потеряется не больше последней секунды.";
 
 pub const FOLDERS: &str = "Папки";
 pub const FOLDER_CLIPS: &str = "Клипы";
@@ -449,7 +448,55 @@ pub const AUDIO_FAILED: &str = "Звук не записывается: устр
 pub const BUFFER_DISK_FAILED: &str =
     "Буфер не пишется на диск. Проверьте свободное место и папку буфера";
 pub const WAITING_WINDOW: &str = "Окно не открыто. Запись начнётся, когда оно появится";
-pub const RECORDING_LATER: &str = "Обычная запись появится в следующей версии";
+pub const ABOUT: &str = "О программе";
+pub const ABOUT_LICENSE: &str = "Свободная программа под лицензией GPL-3.0. Видео кодирует и декодирует FFmpeg (LGPL), подключённый отдельными DLL.";
+pub const ABOUT_SOURCE: &str = "Исходный код";
+pub const ABOUT_LICENSES: &str = "Лицензии";
+pub const ABOUT_LOGS: &str = "Папка логов";
+/// The project page (source code, releases, issues).
+pub const SOURCE_URL: &str = "https://github.com/newrq/Capture";
+
+pub fn about_version(version: &str) -> String {
+    format!("{APP_NAME} {version}")
+}
+
+pub const TRAY_OPEN: &str = "Открыть Capture";
+pub const TRAY_RECORD_STOP: &str = "Остановить запись";
+pub const TRAY_SCREENSHOT: &str = "Скриншот";
+pub const TRAY_QUIT: &str = "Выход";
+pub const TRAY_HIDDEN: &str =
+    "Capture работает в фоне. Открыть окно или выйти можно через значок в трее";
+
+/// Tray tooltip while recording.
+pub fn tray_recording(seconds: u64) -> String {
+    format!("{APP_NAME} — идёт запись {}", recording_time(seconds))
+}
+
+pub const RECORDING_PREFIX: &str = "Запись";
+pub const RECORDING_STARTED: &str = "Запись началась";
+pub const RECORDING_SAVED: &str = "Запись сохранена в библиотеку";
+pub const RECORDING_FAILED: &str =
+    "Запись прервалась. То, что успело записаться, сохранено в библиотеку";
+pub const RECORDING_NOT_STARTED: &str = "Не удалось начать запись";
+pub const RECORDING_WAIT: &str = "Программа ещё проверяет видеокарту. Попробуйте через секунду";
+
+pub fn recordings_recovered(count: usize) -> String {
+    if count == 1 {
+        "Запись, прерванная сбоем, восстановлена и добавлена в библиотеку".to_owned()
+    } else {
+        format!("Восстановлено записей после сбоя: {count}")
+    }
+}
+
+/// Recording time on the record button: "0:42", "12:05", "1:02:09".
+pub fn recording_time(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
 pub const LISTEN_STOP: &str = "Остановить";
 pub const BUFFER_ON_HDD: &str =
     "Папка буфера на жёстком диске (HDD). Буфер пишет на диск постоянно, лучше выбрать SSD.";
@@ -509,6 +556,14 @@ pub fn cleaned(n: usize, freed: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_time_format() {
+        assert_eq!(recording_time(0), "0:00");
+        assert_eq!(recording_time(42), "0:42");
+        assert_eq!(recording_time(725), "12:05");
+        assert_eq!(recording_time(3729), "1:02:09");
+    }
 
     #[test]
     fn plural_forms() {

@@ -12,6 +12,7 @@ use ffmpeg_next::{Packet, Rational};
 
 use crate::clip::{StreamInfo, extension, save_clip};
 use crate::naming::unique_path;
+use crate::record::Recording;
 use crate::ring::Ring;
 use crate::shot;
 use crate::sound::{self, AudioJob, LiveAudio};
@@ -23,6 +24,9 @@ use crate::{EngineConfig, ReplayError};
 pub enum Command {
     SaveClip,
     Screenshot,
+    /// Starts a regular recording (as soon as the capture runs, if it is still starting).
+    StartRecording,
+    StopRecording,
 }
 
 /// Which step went wrong, so the interface can explain it in its own words.
@@ -38,6 +42,8 @@ pub enum FailureKind {
     NothingToSave,
     SaveClip,
     Screenshot,
+    /// The recording file could not be written; what was written so far is kept.
+    Recording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +66,11 @@ pub enum EngineEvent {
     WaitingForWindow,
     ClipSaved(PathBuf),
     ScreenshotSaved(PathBuf),
+    /// The recording file is open; its name once it is done.
+    RecordingStarted(PathBuf),
+    /// The recording ended (on command, on engine stop or when capture failed).
+    /// `None`: it stopped before any video was written, so there is no file.
+    RecordingSaved(Option<PathBuf>),
     Failed(Failure),
 }
 
@@ -141,6 +152,10 @@ struct State {
     shots: Sender<VideoCmd>,
     disk_failed: bool,
     live: Arc<Mutex<LiveAudio>>,
+    recording: Option<Recording>,
+    /// A recording was asked for before the streams were known.
+    record_wanted: bool,
+    audio_failed: bool,
 }
 
 fn run(
@@ -213,6 +228,9 @@ fn run(
         shots,
         disk_failed: false,
         live,
+        recording: None,
+        record_wanted: false,
+        audio_failed: false,
     };
     tracing::info!(
         buffer_seconds = state.config.buffer_seconds,
@@ -228,6 +246,7 @@ fn run(
     for worker in workers {
         let _ = worker.join();
     }
+    state.stop_recording();
     state.ring.clear();
     tracing::info!("replay engine stopped");
 }
@@ -236,7 +255,13 @@ impl State {
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Packet(stream, packet) => {
-                if self.disk_failed {
+                if let Some(recording) = self.recording.as_mut()
+                    && let Err(err) = recording.write(stream, &packet)
+                {
+                    self.fail(FailureKind::Recording, &err);
+                    self.stop_recording();
+                }
+                if self.disk_failed || !self.config.buffer_enabled {
                     return;
                 }
                 if let Err(err) = self.ring.write(stream, &packet) {
@@ -258,10 +283,23 @@ impl State {
                     gpu_frames,
                 });
                 self.video = Some(stream);
+                self.try_start_recording();
             }
-            Msg::AudioReady(streams) => self.audio = Some(streams),
-            Msg::VideoFailed(err) => self.fail(FailureKind::Video, &err),
-            Msg::AudioFailed(err) => self.fail(FailureKind::Audio, &err),
+            Msg::AudioReady(streams) => {
+                self.audio = Some(streams);
+                self.try_start_recording();
+            }
+            Msg::VideoFailed(err) => {
+                self.fail(FailureKind::Video, &err);
+                // No more video will come: what was recorded is saved.
+                self.record_wanted = false;
+                self.stop_recording();
+            }
+            Msg::AudioFailed(err) => {
+                self.fail(FailureKind::Audio, &err);
+                self.audio_failed = true;
+                self.try_start_recording();
+            }
             Msg::WaitingForWindow => {
                 let _ = self.events.send(EngineEvent::WaitingForWindow);
             }
@@ -269,11 +307,26 @@ impl State {
             Msg::Command(Command::Screenshot) => {
                 let _ = self.shots.send(VideoCmd::Screenshot);
             }
+            Msg::Command(Command::StartRecording) => {
+                self.record_wanted = true;
+                self.try_start_recording();
+            }
+            Msg::Command(Command::StopRecording) => {
+                if self.recording.is_none() && self.record_wanted {
+                    // Stopped before it began: nothing was written.
+                    let _ = self.events.send(EngineEvent::RecordingSaved(None));
+                }
+                self.record_wanted = false;
+                self.stop_recording();
+            }
             Msg::Shot(picture) => self.save_shot(picture),
             Msg::ShotFailed(err) => self.fail(FailureKind::Screenshot, &err),
             Msg::Done(path) => self.reserved.retain(|p| *p != path),
             Msg::Update(config) => {
                 self.ring.set_keep(config.buffer_seconds);
+                if self.config.buffer_enabled && !config.buffer_enabled {
+                    self.ring.clear();
+                }
                 *self.live.lock().unwrap_or_else(PoisonError::into_inner) =
                     LiveAudio::of(&config.audio);
                 self.config = *config;
@@ -288,6 +341,62 @@ impl State {
             kind,
             detail: err.to_string(),
         }));
+    }
+
+    /// Opens the recording file once the streams are known.
+    fn try_start_recording(&mut self) {
+        if !self.record_wanted || self.recording.is_some() {
+            return;
+        }
+        let Some(video) = &self.video else { return };
+        let audio = match (&self.audio, self.audio_failed) {
+            (Some(audio), _) => audio.clone(),
+            (None, true) => Vec::new(),
+            (None, false) => return,
+        };
+        self.record_wanted = false;
+        let streams: Vec<StreamInfo> = std::iter::once(video.clone()).chain(audio).collect();
+        let container = self.config.container;
+        let path = unique_path(
+            &self.config.clips_dir,
+            &self.config.recording_prefix,
+            extension(container),
+            chrono::Local::now(),
+            &self.reserved,
+        );
+        match Recording::start(streams, path, container) {
+            Ok(recording) => {
+                tracing::info!(path = %recording.path().display(), "recording started");
+                self.reserved.push(recording.path().to_path_buf());
+                let _ = self.events.send(EngineEvent::RecordingStarted(
+                    recording.path().to_path_buf(),
+                ));
+                self.recording = Some(recording);
+            }
+            Err(err) => {
+                self.fail(FailureKind::Recording, &err);
+                let _ = self.events.send(EngineEvent::RecordingSaved(None));
+            }
+        }
+    }
+
+    /// Closes the recording file, if one is open, and reports it.
+    fn stop_recording(&mut self) {
+        let Some(recording) = self.recording.take() else {
+            return;
+        };
+        let path = recording.path().to_path_buf();
+        let seconds = recording.seconds();
+        self.reserved.retain(|p| *p != path);
+        let saved = match recording.finish() {
+            Ok(saved) => saved,
+            Err(err) => {
+                self.fail(FailureKind::Recording, &err);
+                None
+            }
+        };
+        tracing::info!(seconds, saved = saved.is_some(), "recording stopped");
+        let _ = self.events.send(EngineEvent::RecordingSaved(saved));
     }
 
     fn save_clip(&mut self) {
@@ -391,6 +500,7 @@ mod tests {
             encoder: media::probe_encoders().h264.unwrap().into(),
             fps: 30,
             bitrate: 4_000_000,
+            buffer_enabled: true,
             buffer_seconds: 5,
             buffer_dir: dir.join("buffer"),
             clips_dir: dir.join("clips"),
@@ -398,6 +508,7 @@ mod tests {
             screenshots_dir: dir.join("shots"),
             screenshot_format: ImageFormat::Png,
             clip_prefix: "Clip".into(),
+            recording_prefix: "Recording".into(),
             screenshot_prefix: "Shot".into(),
             audio: AudioConfig {
                 system_device: None,
@@ -424,6 +535,52 @@ mod tests {
                 "{event:?}"
             );
         }
+    }
+
+    /// With the buffer off the engine records only on command; stopping the engine saves the file.
+    #[test]
+    fn records_without_the_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.buffer_enabled = false;
+        config.container = Container::Mkv;
+        let (engine, events) = Engine::start(config).unwrap();
+        // Asked before the capture runs: it starts once the streams are known.
+        engine.send(Command::StartRecording);
+        let EngineEvent::RecordingStarted(path) =
+            wait_for(&events, |e| matches!(e, EngineEvent::RecordingStarted(_)))
+        else {
+            unreachable!()
+        };
+        assert!(crate::recording_path(&path).exists());
+        std::thread::sleep(Duration::from_secs(3));
+        engine.send(Command::SaveClip);
+        assert!(matches!(
+            wait_for(&events, |e| matches!(e, EngineEvent::Failed(_))),
+            EngineEvent::Failed(Failure {
+                kind: FailureKind::NothingToSave,
+                ..
+            })
+        ));
+        drop(engine);
+        let saved = events
+            .iter()
+            .find_map(|e| match e {
+                EngineEvent::RecordingSaved(saved) => Some(saved),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(saved.as_ref(), Some(&path));
+        let input = ffmpeg_next::format::input(&path).unwrap();
+        assert_eq!(input.streams().count(), 4);
+        let seconds = input.duration() as f64 / 1_000_000.0;
+        assert!((1.5..=4.5).contains(&seconds), "recording is {seconds} s");
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("buffer"))
+                .unwrap()
+                .count(),
+            0
+        );
     }
 
     #[test]

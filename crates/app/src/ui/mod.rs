@@ -40,15 +40,18 @@ use iced::{Animation, Color, Element, Length, Size, Subscription, Task};
 
 use ::library::{Command, Item, ItemId, LibraryHandle};
 
+use platform::TrayEvent;
+
 use self::anim::Anims;
 
 /// Screen to open first. Set from the command line, e.g. `--page=settings --tab=keys`, or
-/// `--open=<video>` to start in the player.
+/// `--open=<video>` to start in the player. `--minimized` (autostart) starts in the tray.
 #[derive(Debug, Clone)]
 pub struct StartView {
     pub page: Page,
     pub tab: Tab,
     pub open: Option<PathBuf>,
+    pub hidden: bool,
 }
 
 impl StartView {
@@ -57,6 +60,7 @@ impl StartView {
             page: Page::Library,
             tab: Tab::Sound,
             open: None,
+            hidden: false,
         };
         for arg in args {
             if let Some(path) = arg.strip_prefix("--open=") {
@@ -69,6 +73,7 @@ impl StartView {
                 "--tab=storage" => view.tab = Tab::Storage,
                 "--tab=keys" => view.tab = Tab::Keys,
                 "--tab=general" => view.tab = Tab::General,
+                MINIMIZED_ARG => view.hidden = true,
                 _ => {}
             }
         }
@@ -76,9 +81,34 @@ impl StartView {
     }
 }
 
-pub fn run(paths: AppPaths, settings: Settings, start: StartView) -> iced::Result {
+/// Command-line switch for starting in the tray (the autostart command uses it).
+pub const MINIMIZED_ARG: &str = "--minimized";
+
+/// How this copy of the app was started.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    /// Names this instance: the tray window carries it so a second launch can wake us.
+    pub instance_key: String,
+    /// Whether the app keeps the Windows autostart entry in line with the setting.
+    /// Off for debug builds and test data folders: they must not register themselves.
+    pub manage_autostart: bool,
+}
+
+pub fn run(paths: AppPaths, settings: Settings, start: StartView, launch: Launch) -> iced::Result {
+    let icon = crate::icon_art::render(64, false)
+        .map_err(|err| tracing::warn!(error = %err, "window icon picture is broken"))
+        .ok()
+        .and_then(|rgba| {
+            window::icon::from_rgba(rgba, 64, 64)
+                .map_err(|err| tracing::warn!(error = %err, "window icon not accepted"))
+                .ok()
+        });
     let window = window::Settings {
         size: Size::new(1440.0, 920.0),
+        visible: !start.hidden,
+        icon,
+        // Closing goes through `Message::Close`: to the tray or a clean exit.
+        exit_on_close_request: false,
         min_size: Some(Size::new(1040.0, 680.0)),
         decorations: false,
         platform_specific: window::settings::PlatformSpecific {
@@ -89,7 +119,14 @@ pub fn run(paths: AppPaths, settings: Settings, start: StartView) -> iced::Resul
         ..window::Settings::default()
     };
     let app = iced::application(
-        move || App::boot(paths.clone(), settings.clone(), start.clone()),
+        move || {
+            App::boot(
+                paths.clone(),
+                settings.clone(),
+                start.clone(),
+                launch.clone(),
+            )
+        },
         App::update,
         App::view,
     );
@@ -356,8 +393,25 @@ pub enum Message {
     /// Hover preview: start it after a short wait, then show its new pictures.
     PreviewTick,
     ListenSelf,
+    OpenSourcePage,
+    OpenLicenses,
+    OpenLogs,
+    /// Focus and close requests of the main window.
+    WindowEvent(window::Event),
+    Tray(TrayEvent),
+    /// Recordings a crash left unfinished, now under their real names.
+    RecordingsRecovered(Vec<PathBuf>),
     /// For controls that have nothing to change yet.
     Ignore,
+}
+
+/// A regular recording as the UI sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordingState {
+    /// When the button was pressed: the timer counts from here.
+    since: Instant,
+    /// The file, once the engine has opened it.
+    path: Option<PathBuf>,
 }
 
 pub struct App {
@@ -382,7 +436,10 @@ pub struct App {
     tag: Option<String>,
     tags_open: bool,
     hover: Option<ItemId>,
-    recording: bool,
+    /// The regular recording in progress, as the UI sees it.
+    recording: Option<RecordingState>,
+    /// The recording ended by a failure: its end is reported as such.
+    recording_broke: bool,
 
     glow_from: [Color; 2],
     glow_to: [Color; 2],
@@ -430,10 +487,21 @@ pub struct App {
     /// The card preview playing under the mouse, and since when the mouse is there.
     preview: Option<Preview>,
     hover_since: Option<Instant>,
+
+    launch: Launch,
+    /// The window is hidden in the tray.
+    hidden: bool,
+    /// The window has keyboard focus; otherwise "saved" messages also go to Windows notifications.
+    focused: bool,
 }
 
 impl App {
-    fn boot(paths: AppPaths, settings: Settings, start: StartView) -> (Self, Task<Message>) {
+    fn boot(
+        paths: AppPaths,
+        settings: Settings,
+        start: StartView,
+        launch: Launch,
+    ) -> (Self, Task<Message>) {
         let glow = [theme::MUTED, theme::SOFT];
         let seconds = settings.capture.buffer_seconds;
         let custom_length = !capture_core::settings::BUFFER_PRESETS.contains(&seconds);
@@ -455,7 +523,8 @@ impl App {
             tag: None,
             tags_open: true,
             hover: None,
-            recording: false,
+            recording: None,
+            recording_broke: false,
             glow_from: glow,
             glow_to: glow,
             glow: anim::transition(true),
@@ -487,6 +556,9 @@ impl App {
             playback: None,
             preview: None,
             hover_since: None,
+            hidden: start.hidden,
+            focused: !start.hidden,
+            launch,
             settings,
         };
         let buffer_disk = app.refresh_buffer_disk();
@@ -495,10 +567,18 @@ impl App {
             Some(path) => app.open_player_at(-1, path),
             None => Task::none(),
         };
+        // Before any recording starts: files a crash left as `.rec` get their names back.
+        let clips_dir = app.settings.storage.clips_dir.clone();
+        let recover = Task::perform(
+            background(move || replay::recover_recordings(&clips_dir)),
+            |found| Message::RecordingsRecovered(found.unwrap_or_default()),
+        );
         let boot = Task::batch([
             window::oldest().map(Message::WindowFound),
             Task::perform(background(media::probe_encoders), Message::Encoders),
             buffer_disk,
+            recover,
+            app.sync_autostart(),
             open,
         ]);
         (app, boot)
@@ -516,10 +596,116 @@ impl App {
                 | Message::Playback(playback::Msg::Tick)
         );
         let task = self.handle(message);
+        self.sync_tray();
         if quiet {
             return task;
         }
         Task::batch([task, self.sync_capture()])
+    }
+
+    /// The tray icon and tooltip follow the recording (cheap: the tray skips equal states).
+    fn sync_tray(&self) {
+        let Some(tray) = self.recorder.tray() else {
+            return;
+        };
+        let tooltip = self.recording.as_ref().map(|state| {
+            strings::tray_recording(self.now.saturating_duration_since(state.since).as_secs())
+        });
+        tray.set_state(self.recording.is_some(), tooltip);
+    }
+
+    /// Keeps the Windows autostart entry in line with the setting, off the UI thread.
+    fn sync_autostart(&self) -> Task<Message> {
+        if !self.launch.manage_autostart {
+            return Task::none();
+        }
+        let wanted = self.settings.general.autostart;
+        Task::perform(
+            background(move || {
+                let command = if wanted {
+                    match std::env::current_exe() {
+                        Ok(exe) => Some(platform::autostart_line(&exe, MINIMIZED_ARG)),
+                        Err(err) => {
+                            tracing::warn!(error = %err, "cannot find the program file");
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                match platform::autostart_command(strings::APP_NAME) {
+                    Ok(current) if current == command => {}
+                    Ok(_) | Err(_) => {
+                        match platform::set_autostart(strings::APP_NAME, command.as_deref()) {
+                            Ok(()) => tracing::info!(on = wanted, "autostart updated"),
+                            Err(err) => tracing::warn!(error = %err, "autostart not updated"),
+                        }
+                    }
+                }
+            }),
+            |_| Message::Ignore,
+        )
+    }
+
+    /// Hides the window to the tray, or quits when that is off or there is no tray.
+    fn close_window(&mut self, now: Instant) -> Task<Message> {
+        if !self.settings.general.close_to_tray || self.recorder.tray().is_none() {
+            return self.quit();
+        }
+        self.flush_settings_now();
+        if let Some(screen) = &self.playback {
+            screen.pause();
+        }
+        self.preview = None;
+        self.hover_since = None;
+        self.set_hover(None, now);
+        if !self.hidden {
+            tracing::info!("window hidden to the tray");
+            self.hidden = true;
+            self.focused = false;
+            if let Some(tray) = self.recorder.tray()
+                && !self.settings.general.tray_hint_shown
+            {
+                tray.notify(strings::APP_NAME, strings::TRAY_HIDDEN);
+                self.change(|s| s.general.tray_hint_shown = true);
+                self.flush_settings_now();
+            }
+        }
+        self.with_window(|id| window::set_mode(id, window::Mode::Hidden))
+    }
+
+    /// Brings the window back from the tray (or from the taskbar) and gives it focus.
+    fn show_window(&mut self) -> Task<Message> {
+        self.hidden = false;
+        self.with_window(|id| {
+            Task::batch([
+                window::set_mode(id, window::Mode::Windowed),
+                window::minimize(id, false),
+                window::gain_focus(id),
+            ])
+        })
+    }
+
+    /// Saves the settings, closes a recording properly and exits.
+    fn quit(&mut self) -> Task<Message> {
+        self.flush_settings_now();
+        if self.recording.is_some() {
+            tracing::info!("quitting while recording: the recording is saved first");
+        }
+        self.recording = None;
+        self.recorder.shutdown();
+        tracing::info!("window closed");
+        iced::exit()
+    }
+
+    fn flush_settings_now(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        match self.settings.save(&self.paths.settings_file()) {
+            Ok(()) => self.dirty = false,
+            Err(err) => tracing::error!(error = %err, "could not save settings"),
+        }
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -543,15 +729,42 @@ impl App {
             }
             Message::Minimize => return self.with_window(|id| window::minimize(id, true)),
             Message::ToggleMaximize => return self.with_window(window::toggle_maximize),
-            Message::Close => {
-                if self.dirty
-                    && let Err(err) = self.settings.save(&self.paths.settings_file())
-                {
-                    tracing::error!(error = %err, "could not save settings on exit");
-                }
-                tracing::info!("window closed");
-                return iced::exit();
+            Message::Close => return self.close_window(now),
+            Message::OpenSourcePage => {
+                return Task::perform(open_url(strings::SOURCE_URL.to_owned()), |_| {
+                    Message::Ignore
+                });
             }
+            Message::OpenLicenses => {
+                // The installer puts them next to the program; a build from source has none.
+                let dir = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(|p| p.join("licenses")))
+                    .filter(|dir| dir.is_dir());
+                return match dir {
+                    Some(dir) => Task::perform(open_folder(dir), |_| Message::Ignore),
+                    None => Task::perform(
+                        open_url(format!("{}/blob/main/LICENSE", strings::SOURCE_URL)),
+                        |_| Message::Ignore,
+                    ),
+                };
+            }
+            Message::OpenLogs => {
+                return Task::perform(open_folder(self.paths.logs_dir()), |_| Message::Ignore);
+            }
+            Message::WindowEvent(event) => match event {
+                window::Event::CloseRequested => return self.close_window(now),
+                window::Event::Focused => self.focused = true,
+                window::Event::Unfocused => self.focused = false,
+                _ => {}
+            },
+            Message::Tray(event) => match event {
+                TrayEvent::Open => return self.show_window(),
+                TrayEvent::SaveClip => self.save_clip(now),
+                TrayEvent::ToggleRecording => self.toggle_recording(now),
+                TrayEvent::Screenshot => return self.screenshot(),
+                TrayEvent::Quit => return self.quit(),
+            },
 
             Message::Navigate(page) => {
                 self.anims.set(AnimKey::Nav(self.page), false, now);
@@ -574,14 +787,7 @@ impl App {
             }
 
             Message::Search(query) => self.search = query,
-            Message::ToggleRecording => {
-                self.recording = !self.recording;
-                self.anims.set(AnimKey::Recording, self.recording, now);
-                tracing::info!(
-                    recording = self.recording,
-                    "record button (capture comes in phase 5)"
-                );
-            }
+            Message::ToggleRecording => self.toggle_recording(now),
             Message::SaveClip => self.save_clip(now),
             Message::Filter(filter) => {
                 self.anims.set(AnimKey::Filter(self.filter), false, now);
@@ -796,6 +1002,9 @@ impl App {
                 let on = *field;
                 self.anims.set(AnimKey::Switch(toggle), on, now);
                 self.dirty = true;
+                if toggle == Toggle::Autostart {
+                    return self.sync_autostart();
+                }
                 if toggle == Toggle::PreviewSound
                     && let Some(preview) = &self.preview
                 {
@@ -879,9 +1088,7 @@ impl App {
             Message::HotkeyPressed(id) => match recorder::hotkey_of(id) {
                 Some(Hotkey::SaveClip) => self.save_clip(now),
                 Some(Hotkey::Screenshot) => return self.screenshot(),
-                Some(Hotkey::Record) => {
-                    self.show_toast(strings::RECORDING_LATER.to_owned(), None, now);
-                }
+                Some(Hotkey::Record) => self.toggle_recording(now),
                 None => {}
             },
             Message::HotkeysRegistered(results) => {
@@ -914,6 +1121,12 @@ impl App {
                 }
             }
             Message::ListenSelf => self.listen_self = !self.listen_self,
+            Message::RecordingsRecovered(found) => {
+                if !found.is_empty() {
+                    let text = strings::recordings_recovered(found.len());
+                    self.show_toast(text, None, now);
+                }
+            }
             Message::CleanupToggle(id) => {
                 if let Some(c) = &mut self.cleanup {
                     c.toggle(id);
@@ -1053,7 +1266,11 @@ impl App {
             subs.push(iced::event::listen_with(escape_key));
         }
         subs.push(Subscription::run(device_stream));
-        subs.push(Subscription::run(recorder::bridge));
+        subs.push(Subscription::run_with(
+            self.launch.instance_key.clone(),
+            recorder::bridge,
+        ));
+        subs.push(iced::event::listen_with(window_event));
         if self.preview.is_some() {
             subs.push(window::frames().map(|_| Message::PreviewTick));
         } else if self.hover_since.is_some() {
@@ -1062,7 +1279,8 @@ impl App {
         if self.mic_test.is_some() {
             subs.push(time::every(Duration::from_millis(50)).map(|_| Message::MicLevels));
         }
-        if self.toast_on {
+        if self.toast_on || self.recording.is_some() {
+            // Also moves the recording timer on the record button.
             subs.push(time::every(Duration::from_millis(250)).map(Message::Tick));
         }
         subs.push(window::resize_events().map(|(_, size)| Message::WindowResized(size)));
@@ -1101,9 +1319,9 @@ impl App {
         };
         self.recorder.set_hotkeys(keys);
         self.sync_mic_test();
-        let wanted = self
-            .encoders
-            .and_then(|support| recorder::engine_config(&self.settings, &support));
+        let wanted = self.encoders.and_then(|support| {
+            recorder::engine_config(&self.settings, &support, self.recording.is_some())
+        });
         self.recorder.sync(wanted)
     }
 
@@ -1185,8 +1403,47 @@ impl App {
             EngineEvent::ScreenshotSaved(path) => {
                 self.saved(strings::SCREENSHOT_SAVED, &path, now);
             }
+            EngineEvent::RecordingStarted(path) => {
+                tracing::info!(path = %path.display(), "recording file opened");
+                if let Some(state) = &mut self.recording {
+                    state.path = Some(path);
+                }
+                if self.settings.general.notify_on_save {
+                    self.show_toast(strings::RECORDING_STARTED.to_owned(), None, now);
+                    self.notify_windows(strings::RECORDING_STARTED);
+                }
+            }
+            EngineEvent::RecordingSaved(saved) => {
+                // A late report of an earlier recording leaves a newer one running.
+                let current = self.recording.as_ref().is_none_or(|state| {
+                    state.path.is_none() || state.path.as_ref() == saved.as_ref()
+                });
+                if current {
+                    self.set_recording(None, now);
+                }
+                let broke = std::mem::take(&mut self.recording_broke);
+                match saved {
+                    Some(path) if broke => {
+                        tracing::info!(path = %path.display(), "recording cut short");
+                        self.show_toast(strings::RECORDING_FAILED.to_owned(), None, now);
+                        self.notify_windows(strings::RECORDING_FAILED);
+                    }
+                    Some(path) => self.saved(strings::RECORDING_SAVED, &path, now),
+                    None if broke => {
+                        self.show_toast(strings::RECORDING_NOT_STARTED.to_owned(), None, now);
+                    }
+                    None => {}
+                }
+            }
             EngineEvent::Failed(failure) => {
                 tracing::warn!(kind = ?failure.kind, detail = %failure.detail, "engine problem");
+                if self.recording.is_some()
+                    && matches!(failure.kind, FailureKind::Video | FailureKind::Recording)
+                {
+                    // The recording ends with it: one message when the engine reports that.
+                    self.recording_broke = true;
+                    return;
+                }
                 let text = match failure.kind {
                     FailureKind::Video => strings::CAPTURE_FAILED,
                     FailureKind::Audio => strings::AUDIO_FAILED,
@@ -1194,10 +1451,47 @@ impl App {
                     FailureKind::NothingToSave => strings::NOTHING_TO_SAVE,
                     FailureKind::SaveClip => strings::CLIP_FAILED,
                     FailureKind::Screenshot => strings::SCREENSHOT_FAILED,
+                    FailureKind::Recording => strings::RECORDING_FAILED,
                 };
                 self.show_toast(text.to_owned(), None, now);
             }
         }
+    }
+
+    /// The record button and its hotkey: start or stop a regular recording.
+    fn toggle_recording(&mut self, now: Instant) {
+        if self.recording.is_some() {
+            tracing::info!("recording stop asked");
+            self.set_recording(None, now);
+            return;
+        }
+        let Some(support) = self.encoders else {
+            self.show_toast(strings::RECORDING_WAIT.to_owned(), None, now);
+            return;
+        };
+        if recorder::engine_config(&self.settings, &support, true).is_none() {
+            // No encoder for the chosen codec: the codec setting already says so.
+            self.show_toast(strings::RECORDING_NOT_STARTED.to_owned(), None, now);
+            return;
+        }
+        tracing::info!("recording start asked");
+        self.recording_broke = false;
+        self.set_recording(
+            Some(RecordingState {
+                since: now,
+                path: None,
+            }),
+            now,
+        );
+    }
+
+    /// The one place the recording state changes: the button, its glow and the engine follow.
+    /// The engine itself starts or stops in `sync_capture`, after every message.
+    fn set_recording(&mut self, state: Option<RecordingState>, now: Instant) {
+        let on = state.is_some();
+        self.recording = state;
+        self.anims.set(AnimKey::Recording, on, now);
+        self.recorder.set_recording(on);
     }
 
     /// Sound and message after a clip or screenshot is saved, as the settings ask.
@@ -1209,6 +1503,17 @@ impl App {
         }
         if general.notify_on_save {
             self.show_toast(text.to_owned(), None, now);
+            self.notify_windows(text);
+        }
+    }
+
+    /// A Windows notification from the tray icon, when the window cannot show the toast
+    /// (hidden, or a game has the focus).
+    fn notify_windows(&self, text: &str) {
+        if (self.hidden || !self.focused)
+            && let Some(tray) = self.recorder.tray()
+        {
+            tray.notify(strings::APP_NAME, text);
         }
     }
 
@@ -1247,6 +1552,7 @@ impl App {
         if storage.limit_enabled && over && !self.limit_warned {
             self.limit_warned = true;
             let text = strings::LIMIT_OVER.trim_end_matches('.').to_owned();
+            self.notify_windows(&text);
             self.show_toast(text, Some(toast::Action::Cleanup), now);
         }
     }
@@ -1407,6 +1713,18 @@ fn escape_key(event: iced::Event, _: iced::event::Status, _: window::Id) -> Opti
             key: Key::Named(Named::Escape),
             ..
         }) => Some(Message::Escape),
+        _ => None,
+    }
+}
+
+/// Focus changes and close requests (Alt+F4, the taskbar's "Close window").
+fn window_event(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Window(
+            event @ (window::Event::CloseRequested
+            | window::Event::Focused
+            | window::Event::Unfocused),
+        ) => Some(Message::WindowEvent(event)),
         _ => None,
     }
 }
@@ -1647,6 +1965,13 @@ pub fn shell_path(path: &std::path::Path) -> PathBuf {
     PathBuf::from(path.to_string_lossy().replace('/', "\\"))
 }
 
+/// Opens a web page in the default browser.
+async fn open_url(url: String) {
+    if let Err(err) = std::process::Command::new("explorer").arg(&url).spawn() {
+        tracing::error!(error = %err, "cannot open the browser");
+    }
+}
+
 async fn open_folder(dir: PathBuf) {
     if let Err(err) = std::fs::create_dir_all(&dir) {
         tracing::warn!(error = %err, path = %dir.display(), "cannot create clips folder");
@@ -1752,10 +2077,20 @@ mod preview_tests {
             page: Page::Library,
             tab: Tab::Sound,
             open: None,
+            hidden: false,
         };
         let mut settings = Settings::default();
         settings.general.preview_sound = false;
-        let (mut app, _) = App::boot(AppPaths::in_root(&dir.path().join("data")), settings, start);
+        let launch = Launch {
+            instance_key: "Capture.test".into(),
+            manage_autostart: false,
+        };
+        let (mut app, _) = App::boot(
+            AppPaths::in_root(&dir.path().join("data")),
+            settings,
+            start,
+            launch,
+        );
         app.items.push(::library::Item {
             id: 7,
             path: clip,

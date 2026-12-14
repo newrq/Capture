@@ -300,6 +300,8 @@ pub struct GeneralSettings {
     pub notify_on_save: bool,
     pub copy_discord_export: bool,
     pub preview_sound: bool,
+    /// The "Capture keeps running in the tray" notification was shown once.
+    pub tray_hint_shown: bool,
 }
 
 impl Default for GeneralSettings {
@@ -311,6 +313,7 @@ impl Default for GeneralSettings {
             notify_on_save: false,
             copy_discord_export: true,
             preview_sound: true,
+            tray_hint_shown: false,
         }
     }
 }

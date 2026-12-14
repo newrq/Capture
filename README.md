@@ -7,7 +7,7 @@
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?style=for-the-badge&logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-07405E?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 
-[![Status](https://img.shields.io/badge/status-early%20development-ff8fab?style=for-the-badge)](#roadmap)
+[![Version](https://img.shields.io/badge/version-1.0.0--rc.1-ff8fab?style=for-the-badge)](#roadmap)
 [![License](https://img.shields.io/badge/license-GPL--3.0-ff8fab?style=for-the-badge)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-ff8fab?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/howoka)
 [![Last commit](https://img.shields.io/github/last-commit/newrq/Capture?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Capture/commits/main)
@@ -24,7 +24,7 @@ Capture is a Windows app that records your screen in the background. Press a hot
 It doesn't inject anything into game processes. The screen is captured through Windows Graphics Capture.
 
 > [!WARNING]
-> Capture is in early development. The replay buffer, clip saving, the player, trimming and the Discord export all work, but there are no release builds yet, regular recording isn't written, and so far it's only been tested on an NVIDIA GPU.
+> Capture is at 1.0.0-rc.1, close to its first release. Everything below works, but there is no published installer yet, and so far it's only been tested on an NVIDIA GPU.
 
 ## Features
 
@@ -43,13 +43,14 @@ Done:
 - Hover previews in the library, with or without sound
 - Settings for devices, folders, codec, frame rate, quality, buffer length, hotkeys and a disk space limit with a cleanup window
 - Deleted files go to the Recycle Bin, with an undo button
+- Regular recording that runs alongside the replay buffer. The file is written so that a crash of the game or the PC loses at most the last second, and Capture puts it back in the library on the next start.
+- A tray icon with a menu, closing to the tray, Windows notifications, autostart with Windows and a single running instance
+- An installer (Inno Setup) that needs no administrator rights
 
 Planned:
 
-- Regular recording, running alongside the replay buffer
-- A tray icon, autostart with Windows and a single running instance
-- An installer
 - Measuring the cost in real games. The goal is to cost a game less than 5% of its FPS.
+- Testing on AMD and Intel GPUs
 
 ## Getting started
 
@@ -81,6 +82,16 @@ There are no release builds yet, so for now you build Capture from source.
 > [!NOTE]
 > The build copies the FFmpeg DLLs next to `capture.exe`, so you don't need to add anything to `PATH`.
 
+### Build the installer
+
+With [Inno Setup 6](https://jrsoftware.org/isinfo.php) installed, run:
+
+```
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
+```
+
+It builds a release, puts the program, the FFmpeg DLLs and the license files into `dist\Capture` and writes `dist\Capture-<version>-setup.exe`. The installer works per user, without administrator rights. Only an installed (release) build adds itself to autostart; debug builds and runs with `--data-dir` never do.
+
 ## Usage
 
 Clips and screenshots live in `Videos\Capture` and `Videos\Capture\Screenshots` by default. You can change both folders in the settings. Capture watches these folders, so files you copy there show up in the library on their own.
@@ -93,7 +104,7 @@ Default hotkeys (you can change them in Settings → Hotkeys):
 |---|---|
 | Save a clip from the replay buffer | `Alt+F10` |
 | Take a screenshot | `Alt+F1` |
-| Start or stop recording (not ready yet) | `Alt+F9` |
+| Start or stop recording | `Alt+F9` |
 
 In the player:
 
@@ -113,9 +124,9 @@ In the player:
 - [x] 0.3 Settings: audio devices, folders, format, hotkeys, disk limit
 - [x] 0.4 Player, trimming, Discord export
 - [x] 0.5 Capture engine and replay buffer
-- [ ] 0.6 Regular recording
-- [ ] 0.7 Tray, autostart, single instance
-- [ ] 1.0 Installer and first release
+- [x] 0.6 Regular recording
+- [x] 0.7 Tray, autostart, single instance
+- [ ] 1.0 Installer and first release (the installer is ready; testing on different GPUs and games is left)
 
 ## Built with
 
@@ -130,6 +141,6 @@ In the player:
 - SQLite for the library index
 - The [Onest](https://github.com/googlefonts/onest) font, under the SIL Open Font License
 
-The mascot artwork is not covered by the GPL. All rights to it are reserved.
+The mascot artwork and the app icon are not covered by the GPL. All rights to them are reserved.
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:ff8fab,100:ffd1dc&height=110&section=footer" alt="" width="100%" />

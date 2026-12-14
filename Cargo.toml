@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0-rc.1"
 edition = "2024"
 rust-version = "1.85"
 publish = false
@@ -53,6 +53,7 @@ tracing-appender = "0.2"
 rfd = "0.18"
 tempfile = "3"
 nnnoiseless = { version = "0.5", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

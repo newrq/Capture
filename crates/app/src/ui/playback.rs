@@ -191,6 +191,11 @@ impl Screen {
         a > 0.05 || b < self.duration() - 0.05
     }
 
+    /// Stops the sound and picture where they are (the window went to the tray).
+    pub fn pause(&self) {
+        self.with_player(Player::pause);
+    }
+
     fn with_player(&self, f: impl FnOnce(&Player)) {
         if let Some(player) = &self.player {
             f(player);
@@ -1607,11 +1612,17 @@ mod tests {
             page: super::super::Page::Library,
             tab: super::super::Tab::Sound,
             open: Some(clip),
+            hidden: false,
+        };
+        let launch = super::super::Launch {
+            instance_key: "Capture.test".into(),
+            manage_autostart: false,
         };
         let (mut app, _) = App::boot(
             AppPaths::in_root(&dir.join("data")),
             Settings::default(),
             start,
+            launch,
         );
         let begun = Instant::now();
         while app

@@ -19,6 +19,7 @@ pub fn unique_path(
             && !path
                 .with_file_name(format!("{}.part", file_name(path)))
                 .exists()
+            && !crate::record::recording_path(path).exists()
     };
     let first = dir.join(format!("{prefix} {stamp}.{extension}"));
     if free(&first) {

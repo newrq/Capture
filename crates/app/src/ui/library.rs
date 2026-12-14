@@ -166,25 +166,37 @@ fn header(app: &App, fit: HeaderFit) -> Element<'_, Message> {
 
     // Without a hotkey badge the text needs the same room on both sides.
     let end_pad = if fit == HeaderFit::Narrow { 16.0 } else { 8.0 };
-    let rec_t = app.anims.t(AnimKey::Recording, app.recording, app.now);
+    let recording = app.recording.as_ref();
+    let rec_t = app
+        .anims
+        .t(AnimKey::Recording, recording.is_some(), app.now);
+    // While recording: the time so far; on a narrow header it stands in for the label.
+    let timer = recording.map(|state| {
+        let seconds = app.now.saturating_duration_since(state.since).as_secs();
+        text(strings::recording_time(seconds))
+            .font(theme::font(Weight::Semibold))
+            .color(SOFT)
+    });
+    let label = (recording.is_none() || fit != HeaderFit::Narrow).then(|| {
+        text(if recording.is_some() {
+            strings::RECORD_STOP
+        } else {
+            strings::RECORD_START
+        })
+        .font(theme::font(Weight::Medium))
+    });
     let record = button(centered(
-        row![
-            icon(
-                if app.recording {
-                    icons::REC_STOP
-                } else {
-                    icons::REC_IDLE
-                },
-                14.0,
-                theme::WHITE
-            ),
-            text(if app.recording {
-                strings::RECORD_STOP
+        row![icon(
+            if recording.is_some() {
+                icons::REC_STOP
             } else {
-                strings::RECORD_START
-            })
-            .font(theme::font(Weight::Medium)),
-        ]
+                icons::REC_IDLE
+            },
+            14.0,
+            theme::WHITE
+        )]
+        .extend(timer.map(Element::from))
+        .extend(label.map(Element::from))
         .extend((fit != HeaderFit::Narrow).then(|| {
             key_badge(
                 app.hotkey(super::Hotkey::Record),

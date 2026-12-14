@@ -161,7 +161,19 @@ pub fn engine_config(
             mic_gain: f32::from(audio.mic_volume) / 100.0,
             noise: noise_config(settings),
         },
+        game_hint: None,
     })
+}
+
+/// `current` with the sound settings of `wanted`, if they differ: what can change while a
+/// restart for the other settings waits.
+fn live_part(current: &EngineConfig, wanted: &EngineConfig) -> Option<EngineConfig> {
+    let mut live = current.clone();
+    live.audio = AudioConfig {
+        system_device: current.audio.system_device.clone(),
+        ..wanted.audio.clone()
+    };
+    (live != *current).then_some(live)
 }
 
 /// What the settings say to record.
@@ -207,6 +219,11 @@ pub struct Recorder {
 impl Recorder {
     pub fn connect(&mut self, bridge: Bridge) {
         self.bridge = Some(bridge);
+    }
+
+    /// The microphone level going into the recording, 0..1; 0 without an engine.
+    pub fn mic_level(&self) -> f32 {
+        self.engine.as_ref().map_or(0.0, Engine::mic_level)
     }
 
     /// Sends `command` to the running engine; `false` when there is none.
@@ -266,6 +283,11 @@ impl Recorder {
                 if replay::needs_restart(current, &config) {
                     if self.recording {
                         // A restart would cut the recording: it waits until the recording stops.
+                        // Sound settings (the mic switch above all) still apply right away.
+                        if let Some(live) = live_part(current, &config) {
+                            engine.update(live.clone());
+                            self.config = Some(live);
+                        }
                         return Task::none();
                     }
                     tracing::info!("capture settings changed, restarting the engine");
@@ -382,6 +404,25 @@ mod tests {
             hevc: None,
             av1: None,
         }
+    }
+
+    #[test]
+    fn pending_restart_still_applies_mute() {
+        let settings = Settings::default();
+        let current = engine_config(&settings, &support(), true).unwrap();
+        let mut wanted_settings = settings.clone();
+        wanted_settings.capture.fps = 30;
+        wanted_settings.audio.mic_enabled = false;
+        wanted_settings.audio.system_device = Some("Speakers".into());
+        let wanted = engine_config(&wanted_settings, &support(), true).unwrap();
+        assert!(replay::needs_restart(&current, &wanted));
+        let live = live_part(&current, &wanted).unwrap();
+        assert!(!live.audio.mic_enabled);
+        // What waits for the restart stays as it is.
+        assert_eq!(live.fps, current.fps);
+        assert_eq!(live.audio.system_device, current.audio.system_device);
+        assert!(!replay::needs_restart(&current, &live));
+        assert_eq!(live_part(&live, &wanted), None);
     }
 
     #[test]

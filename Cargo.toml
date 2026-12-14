@@ -41,7 +41,7 @@ notify-debouncer-full = "0.8"
 trash = "5.4"
 clipboard-win = "5.5"
 chrono = "0.4"
-iced = { version = "0.14", features = ["svg", "canvas", "smol", "image"] }
+iced = { version = "0.14", features = ["svg", "canvas", "smol", "image", "advanced"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 thiserror = "2"

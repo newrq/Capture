@@ -156,6 +156,13 @@ pub fn find_window(exe: &str, title: &str) -> Option<isize> {
 pub fn active_game() -> Option<isize> {
     // SAFETY: plain query without arguments.
     let hwnd = unsafe { GetForegroundWindow() };
+    game_window(hwnd.0 as isize)
+}
+
+/// `hwnd` itself, if it still is a game window: open, capturable and covering its monitor.
+/// Checks a game remembered earlier (before the overlay panel took focus).
+pub fn game_window(hwnd: isize) -> Option<isize> {
+    let hwnd = HWND(hwnd as *mut _);
     if hwnd.is_invalid() || !is_capturable(hwnd) {
         return None;
     }

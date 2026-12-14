@@ -9,18 +9,19 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Path as Shape};
 use iced::widget::{
-    Space, button, column, container, image, mouse_area, opaque, row, slider, space, stack, text,
+    Space, button, column, container, image, mouse_area, row, slider, space, stack, text,
     text_input,
 };
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Task, Theme};
 use library::{Item, ItemId};
 use player::{Layout, Options, Player, Status, VideoFrame};
 
+use super::fade::{Fade, fade_status, fade_style};
 use super::icons::{self, icon};
 use super::library::window_bar;
 use super::theme::{self, DIM, MUTED, SOFT};
 use super::widgets::{caption, help};
-use super::{App, Message, background, feed, strings, video, viewer};
+use super::{AnimKey, App, Message, anim, background, feed, strings, video, viewer};
 
 /// Speeds offered in the player.
 pub const SPEEDS: [f64; 5] = [0.25, 0.5, 1.0, 1.5, 2.0];
@@ -148,6 +149,8 @@ pub struct Screen {
     precise: bool,
     strip: Vec<image::Handle>,
     pub modal: Option<Modal>,
+    /// The modal is wanted on screen; `modal` stays set while it fades out.
+    pub modal_open: bool,
     limit: u32,
     own_limit: bool,
     custom_limit: String,
@@ -160,6 +163,12 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// Closes the clip file; the last picture stays for drawing.
+    pub fn release(&mut self) {
+        self.player = None;
+        self.status.playing = false;
+    }
+
     /// Whether the picture moves (the UI then redraws every frame).
     pub fn is_animating(&self) -> bool {
         self.status.playing || self.job.is_some() || self.dragging
@@ -261,6 +270,7 @@ impl App {
             precise: false,
             strip: Vec::new(),
             modal: None,
+            modal_open: false,
             limit: LIMITS[0],
             own_limit: false,
             custom_limit: "25".into(),
@@ -393,17 +403,25 @@ impl App {
                 }
                 screen.with_player(Player::pause);
                 screen.modal = Some(modal);
+                screen.modal_open = true;
+                let open = anim::ms(super::modal::OPEN_MS);
+                // A modal left "on" by a closed player would otherwise pop in.
+                self.anims.play(AnimKey::Modal, true, now, open);
             }
             Msg::CloseModal => {
                 if screen.job.is_none() {
-                    screen.modal = None;
+                    screen.modal_open = false;
+                    let close = anim::ms(super::modal::CLOSE_MS);
+                    self.anims.set_timed(AnimKey::Modal, false, now, close);
                 }
             }
             Msg::Trim { replace } => return self.start_trim(replace),
             Msg::TrimDone(result, replace) => {
                 screen.job = None;
                 screen.trimming = false;
-                screen.modal = None;
+                screen.modal_open = false;
+                let close = anim::ms(super::modal::CLOSE_MS);
+                self.anims.set_timed(AnimKey::Modal, false, now, close);
                 match result {
                     Ok(path) => {
                         if replace {
@@ -499,13 +517,17 @@ impl App {
     }
 
     pub(super) fn close_player(&mut self) -> Task<Message> {
-        let Some(screen) = self.playback.take() else {
+        let Some(mut screen) = self.playback.take() else {
             return Task::none();
         };
         if let Some(job) = &screen.job {
             job.cancel.store(true, Ordering::Relaxed);
         }
-        if screen.fullscreen {
+        screen.release();
+        let fullscreen = screen.fullscreen;
+        // Kept only to be drawn while the player fades out; its file is already closed.
+        self.leaving_player = Some(screen);
+        if fullscreen {
             return self.with_window(|id| iced::window::set_mode(id, iced::window::Mode::Windowed));
         }
         Task::none()
@@ -515,7 +537,7 @@ impl App {
         let Some(screen) = self.playback.as_ref() else {
             return Task::none();
         };
-        if screen.modal.is_some() {
+        if screen.modal_open {
             if key == Key::Named(Named::Escape) {
                 return self.playback_update(Msg::CloseModal);
             }
@@ -1324,72 +1346,76 @@ impl canvas::Program<Message> for TrimBar {
 
 // ---- modals ----
 
-pub fn modal(screen: &Screen, which: Modal) -> Element<'_, Message> {
+fn faded_caption<'a>(t: f32, label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
+    text(label).size(12).color(DIM.fade(t)).into()
+}
+
+pub fn modal(screen: &Screen, which: Modal, t: f32) -> Element<'_, Message> {
     let content: Element<'_, Message> = match which {
-        Modal::Trim => trim_modal(screen),
-        Modal::Discord => discord_modal(screen),
-        Modal::Delete => delete_modal(screen),
+        Modal::Trim => trim_modal(screen, t),
+        Modal::Discord => discord_modal(screen, t),
+        Modal::Delete => delete_modal(screen, t),
     };
     let panel = container(content)
         .padding(26)
         .width(Length::Fill)
-        .max_width(520)
-        .style(theme::drawer);
-    let scrim = mouse_area(
-        container(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::fill(theme::alpha(theme::INK, 0.55), 0.0)),
+        .max_width(520);
+    super::modal::frame(
+        panel,
+        t,
+        screen.modal_open,
+        Message::Playback(Msg::CloseModal),
     )
-    .on_press(Message::Playback(Msg::CloseModal));
-    stack![
-        scrim,
-        container(opaque(panel)).padding(40).center(Length::Fill)
-    ]
-    .into()
 }
 
-fn option_button<'a>(title: &'a str, hint: &'a str, msg: Option<Message>) -> Element<'a, Message> {
+fn option_button<'a>(
+    title: &'a str,
+    hint: &'a str,
+    msg: Option<Message>,
+    t: f32,
+) -> Element<'a, Message> {
     button(
         column![
             text(title).font(theme::font(Weight::Semibold)),
-            text(hint).size(13).color(DIM)
+            text(hint).size(13).color(DIM.fade(t))
         ]
         .spacing(4),
     )
     .width(Length::Fill)
     .padding([14, 18])
-    .style(theme::outline)
+    .style(fade_status(theme::outline, t))
     .on_press_maybe(msg)
     .into()
 }
 
-fn cancel_button<'a>(msg: Message) -> Element<'a, Message> {
+fn cancel_button<'a>(msg: Message, t: f32) -> Element<'a, Message> {
     button(text(strings::CANCEL).font(theme::font(Weight::Medium)))
         .height(40)
         .padding([10, 18])
-        .style(theme::outline)
+        .style(fade_status(theme::outline, t))
         .on_press(msg)
         .into()
 }
 
-fn trim_modal(screen: &Screen) -> Element<'_, Message> {
+fn trim_modal(screen: &Screen, t: f32) -> Element<'_, Message> {
     let (a, b) = screen.range();
     let idle = screen.job.is_none();
     let mut body = column![
         text(strings::SAVE_TRIMMED)
             .size(22)
             .font(theme::font(Weight::Light)),
-        text(strings::selection_line(a, b)).color(DIM),
+        text(strings::selection_line(a, b)).color(DIM.fade(t)),
         option_button(
             strings::SAVE_COPY,
             strings::SAVE_COPY_HINT,
-            idle.then_some(Message::Playback(Msg::Trim { replace: false }))
+            idle.then_some(Message::Playback(Msg::Trim { replace: false })),
+            t,
         ),
         option_button(
             strings::REPLACE_ORIGINAL,
             strings::REPLACE_ORIGINAL_HINT,
-            idle.then_some(Message::Playback(Msg::Trim { replace: true }))
+            idle.then_some(Message::Playback(Msg::Trim { replace: true })),
+            t,
         ),
     ]
     .spacing(14);
@@ -1398,25 +1424,25 @@ fn trim_modal(screen: &Screen) -> Element<'_, Message> {
     } else {
         body = body.push(row![
             space().width(Length::Fill),
-            cancel_button(Message::Playback(Msg::CloseModal))
+            cancel_button(Message::Playback(Msg::CloseModal), t)
         ]);
     }
     body.into()
 }
 
-fn delete_modal(screen: &Screen) -> Element<'_, Message> {
+fn delete_modal(screen: &Screen, t: f32) -> Element<'_, Message> {
     column![
         text(strings::ASK_TRASH)
             .size(22)
             .font(theme::font(Weight::Light)),
-        text(strings::ASK_TRASH_HINT).color(DIM),
+        text(strings::ASK_TRASH_HINT).color(DIM.fade(t)),
         row![
             space().width(Length::Fill),
-            cancel_button(Message::Playback(Msg::CloseModal)),
+            cancel_button(Message::Playback(Msg::CloseModal), t),
             button(text(strings::TO_TRASH).font(theme::font(Weight::Semibold)))
                 .height(40)
                 .padding([10, 18])
-                .style(theme::primary)
+                .style(fade_status(theme::primary, t))
                 .on_press(Message::ConfirmDelete(screen.id)),
         ]
         .spacing(10),
@@ -1425,7 +1451,7 @@ fn delete_modal(screen: &Screen) -> Element<'_, Message> {
     .into()
 }
 
-fn discord_modal<'a>(screen: &'a Screen) -> Element<'a, Message> {
+fn discord_modal<'a>(screen: &'a Screen, t: f32) -> Element<'a, Message> {
     let title = text(strings::EXPORT_TITLE)
         .size(22)
         .font(theme::font(Weight::Light));
@@ -1438,18 +1464,18 @@ fn discord_modal<'a>(screen: &'a Screen) -> Element<'a, Message> {
             };
             return column![
                 title,
-                text(done).color(SOFT),
+                text(done).color(SOFT.fade(t)),
                 row![
                     space().width(Length::Fill),
                     button(text(strings::SHOW_IN_FOLDER).font(theme::font(Weight::Medium)))
                         .height(40)
                         .padding([10, 18])
-                        .style(theme::outline)
+                        .style(fade_status(theme::outline, t))
                         .on_press(Message::Playback(Msg::ShowExported)),
                     button(text(strings::CLOSE).font(theme::font(Weight::Semibold)))
                         .height(40)
                         .padding([10, 18])
-                        .style(theme::primary)
+                        .style(fade_status(theme::primary, t))
                         .on_press(Message::Playback(Msg::CloseModal)),
                 ]
                 .spacing(10),
@@ -1464,7 +1490,7 @@ fn discord_modal<'a>(screen: &'a Screen) -> Element<'a, Message> {
                 progress_line(strings::EXPORTING, progress),
                 row![
                     space().width(Length::Fill),
-                    cancel_button(Message::Playback(Msg::ExportCancel))
+                    cancel_button(Message::Playback(Msg::ExportCancel), t)
                 ],
             ]
             .spacing(16)
@@ -1481,7 +1507,10 @@ fn discord_modal<'a>(screen: &'a Screen) -> Element<'a, Message> {
             )
             .width(Length::Fill)
             .padding([9, 8])
-            .style(theme::choice(!screen.own_limit && screen.limit == mb))
+            .style(fade_status(
+                theme::choice(!screen.own_limit && screen.limit == mb),
+                t,
+            ))
             .on_press(Message::Playback(Msg::Limit(mb)))
             .into()
         })
@@ -1492,7 +1521,7 @@ fn discord_modal<'a>(screen: &'a Screen) -> Element<'a, Message> {
             )
             .width(Length::Fill)
             .padding([9, 8])
-            .style(theme::choice(screen.own_limit))
+            .style(fade_status(theme::choice(screen.own_limit), t))
             .on_press(Message::Playback(Msg::OwnLimit))
             .into(),
         )))
@@ -1506,7 +1535,8 @@ fn discord_modal<'a>(screen: &'a Screen) -> Element<'a, Message> {
     } else {
         screen.limit
     };
-    let mut body = column![title, text(strings::SIZE_LIMIT).color(SOFT), limits].spacing(12);
+    let mut body =
+        column![title, text(strings::SIZE_LIMIT).color(SOFT.fade(t)), limits].spacing(12);
     if screen.own_limit {
         body = body.push(
             row![
@@ -1514,32 +1544,34 @@ fn discord_modal<'a>(screen: &'a Screen) -> Element<'a, Message> {
                     .on_input(|v| Message::Playback(Msg::CustomLimit(v)))
                     .width(100)
                     .padding([9, 12])
-                    .style(theme::field_input),
-                text(strings::MEGABYTES).color(SOFT),
+                    .style(fade_status(theme::field_input, t)),
+                text(strings::MEGABYTES).color(SOFT.fade(t)),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
         );
     } else {
-        body = body.push(caption(strings::limit_hint(mb)));
+        body = body.push(faded_caption(t, strings::limit_hint(mb)));
     }
     let trimmed = screen.trimmed();
     let scope = |label: &'a str, whole: bool, enabled: bool| {
         button(container(text(label).font(theme::font(Weight::Medium))).center_x(Length::Fill))
             .width(Length::Fill)
             .padding([9, 8])
-            .style(theme::choice(screen.whole == whole))
+            .style(fade_status(theme::choice(screen.whole == whole), t))
             .on_press_maybe(enabled.then_some(Message::Playback(Msg::ExportWhole(whole))))
     };
-    body = body.push(text(strings::WHAT_TO_EXPORT).color(SOFT)).push(
-        row![
-            scope(strings::EXPORT_PART, false, trimmed),
-            scope(strings::EXPORT_WHOLE, true, true)
-        ]
-        .spacing(6),
-    );
+    body = body
+        .push(text(strings::WHAT_TO_EXPORT).color(SOFT.fade(t)))
+        .push(
+            row![
+                scope(strings::EXPORT_PART, false, trimmed),
+                scope(strings::EXPORT_WHOLE, true, true)
+            ]
+            .spacing(6),
+        );
     if screen.layout().has_mic() {
-        body = body.push(caption(strings::EXPORT_MIX_HINT));
+        body = body.push(faded_caption(t, strings::EXPORT_MIX_HINT));
     }
     if let Some(info) = &screen.status.info {
         let seconds = if screen.whole {
@@ -1565,23 +1597,23 @@ fn discord_modal<'a>(screen: &'a Screen) -> Element<'a, Message> {
             container(
                 column![
                     text(res).font(theme::font(Weight::Medium)),
-                    text(words).size(13).color(color)
+                    text(words).size(13).color(color.fade(t))
                 ]
                 .spacing(4),
             )
             .padding([12, 14])
             .width(Length::Fill)
-            .style(theme::well(16.0)),
+            .style(fade_style(theme::well(16.0), t)),
         );
     }
     body.push(
         row![
             space().width(Length::Fill),
-            cancel_button(Message::Playback(Msg::CloseModal)),
+            cancel_button(Message::Playback(Msg::CloseModal), t),
             button(text(strings::EXPORT).font(theme::font(Weight::Semibold)))
                 .height(40)
                 .padding([10, 18])
-                .style(theme::primary)
+                .style(fade_status(theme::primary, t))
                 .on_press(Message::Playback(Msg::ExportStart)),
         ]
         .spacing(10),
@@ -1645,6 +1677,32 @@ mod tests {
     }
 
     #[test]
+    fn modal_animates_again_after_player_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_clip(dir.path());
+        let _ = app.playback_update(Msg::Open(Modal::Delete));
+        // The first modal has fully opened.
+        std::thread::sleep(Duration::from_millis(350));
+        let (id, path) = (screen(&app).id, screen(&app).path.clone());
+        let _ = app.close_player();
+        let _ = app.open_player_at(id, path);
+        let _ = app.playback_update(Msg::Open(Modal::Trim));
+        let t = app.anims.t(AnimKey::Modal, true, Instant::now());
+        assert!(t < 0.5, "the modal popped in at {t}");
+    }
+
+    #[test]
+    fn release_drops_decoder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_clip(dir.path());
+        let _ = app.close_player();
+        assert!(app.playback.is_none());
+        let leaving = app.leaving_player.as_ref().expect("kept for the fade");
+        assert!(leaving.player.is_none(), "the file must be closed");
+        assert!(leaving.frame.is_some(), "the last picture stays on screen");
+    }
+
+    #[test]
     fn handles_follow_drags_and_keep_apart() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = app_with_clip(dir.path());
@@ -1703,7 +1761,9 @@ mod tests {
         // A whole clip is exported when nothing is trimmed.
         assert!(screen(&app).whole);
         let _ = app.playback_update(Msg::Key(Key::Named(Named::Escape)));
-        assert_eq!(screen(&app).modal, None);
+        assert!(!screen(&app).modal_open);
+        // The window stays drawn while it fades out.
+        assert_eq!(screen(&app).modal, Some(Modal::Discord));
         let _ = app.playback_update(Msg::Key(Key::Named(Named::Escape)));
         assert!(app.playback.is_none());
     }

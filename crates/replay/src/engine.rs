@@ -2,7 +2,7 @@
 //! saves clips and screenshots on command.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -100,6 +100,7 @@ pub(crate) enum Msg {
 pub struct Engine {
     to_engine: Sender<Msg>,
     thread: Option<JoinHandle<()>>,
+    mic_peak: Arc<AtomicU32>,
 }
 
 impl Engine {
@@ -109,13 +110,16 @@ impl Engine {
         let (to_engine, inbox) = mpsc::channel();
         let (events, event_rx) = mpsc::channel();
         let sender = to_engine.clone();
+        let mic_peak = Arc::new(AtomicU32::new(0));
+        let peak = Arc::clone(&mic_peak);
         let thread = std::thread::Builder::new()
             .name("capture-engine".into())
-            .spawn(move || run(config, inbox, sender, events))?;
+            .spawn(move || run(config, inbox, sender, events, peak))?;
         Ok((
             Self {
                 to_engine,
                 thread: Some(thread),
+                mic_peak,
             },
             event_rx,
         ))
@@ -128,6 +132,11 @@ impl Engine {
 
     pub fn send(&self, command: Command) {
         let _ = self.to_engine.send(Msg::Command(command));
+    }
+
+    /// The microphone level going into the recording, 0..1 (0 while the mic is off or missing).
+    pub fn mic_level(&self) -> f32 {
+        f32::from_bits(self.mic_peak.load(Ordering::Relaxed))
     }
 }
 
@@ -163,6 +172,7 @@ fn run(
     inbox: Receiver<Msg>,
     to_engine: Sender<Msg>,
     events: Sender<EngineEvent>,
+    mic_peak: Arc<AtomicU32>,
 ) {
     // Leftovers of a crashed run may be thousands of files: removed here, not on the UI thread.
     let ring = match Ring::new(
@@ -186,6 +196,7 @@ fn run(
     let live = Arc::new(Mutex::new(LiveAudio::of(&config.audio)));
     let video_job = VideoJob {
         source: config.source.clone(),
+        game_hint: config.game_hint,
         encoder: config.encoder.clone(),
         fps: config.fps,
         bitrate: config.bitrate,
@@ -196,6 +207,7 @@ fn run(
     };
     let audio_job = AudioJob {
         live: Arc::clone(&live),
+        mic_peak,
         config: config.audio.clone(),
         origin,
         stop: Arc::clone(&stop),
@@ -518,6 +530,7 @@ mod tests {
                 mic_gain: 1.0,
                 noise: NoiseConfig::from_settings(true, 100, 0, 300),
             },
+            game_hint: None,
         }
     }
 
@@ -535,6 +548,24 @@ mod tests {
                 "{event:?}"
             );
         }
+    }
+
+    #[test]
+    fn mic_changes_do_not_restart_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = config(dir.path());
+        let mut off = old.clone();
+        off.audio.mic_enabled = !old.audio.mic_enabled;
+        assert!(!crate::needs_restart(&old, &off));
+        let mut other = old.clone();
+        other.audio.mic_device = Some("Other mic".into());
+        assert!(!crate::needs_restart(&old, &other));
+        let mut speakers = old.clone();
+        speakers.audio.system_device = Some("Speakers".into());
+        assert!(crate::needs_restart(&old, &speakers));
+        let mut hinted = old.clone();
+        hinted.game_hint = Some(42);
+        assert!(!crate::needs_restart(&old, &hinted));
     }
 
     /// With the buffer off the engine records only on command; stopping the engine saves the file.

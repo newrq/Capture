@@ -225,6 +225,8 @@ pub struct HotkeySettings {
     pub save_clip: String,
     pub toggle_recording: String,
     pub screenshot: String,
+    /// Opens and closes the in-game overlay panel.
+    pub overlay: String,
 }
 
 impl Default for HotkeySettings {
@@ -233,6 +235,7 @@ impl Default for HotkeySettings {
             save_clip: "Alt+F10".into(),
             toggle_recording: "Alt+F9".into(),
             screenshot: "Alt+F1".into(),
+            overlay: "Alt+Z".into(),
         }
     }
 }
@@ -243,10 +246,17 @@ pub enum Hotkey {
     SaveClip,
     Record,
     Screenshot,
+    Overlay,
 }
 
 impl Hotkey {
-    pub const ALL: [Self; 3] = [Self::SaveClip, Self::Record, Self::Screenshot];
+    /// New actions go last: the position is the id Windows registers the hotkey under.
+    pub const ALL: [Self; 4] = [
+        Self::SaveClip,
+        Self::Record,
+        Self::Screenshot,
+        Self::Overlay,
+    ];
 }
 
 impl HotkeySettings {
@@ -255,6 +265,7 @@ impl HotkeySettings {
             Hotkey::SaveClip => &self.save_clip,
             Hotkey::Record => &self.toggle_recording,
             Hotkey::Screenshot => &self.screenshot,
+            Hotkey::Overlay => &self.overlay,
         }
     }
 
@@ -267,6 +278,7 @@ impl HotkeySettings {
             Hotkey::SaveClip => &mut self.save_clip,
             Hotkey::Record => &mut self.toggle_recording,
             Hotkey::Screenshot => &mut self.screenshot,
+            Hotkey::Overlay => &mut self.overlay,
         }
     }
 
@@ -302,6 +314,10 @@ pub struct GeneralSettings {
     pub preview_sound: bool,
     /// The "Capture keeps running in the tray" notification was shown once.
     pub tray_hint_shown: bool,
+    /// The overlay shows "REC" over the game while recording.
+    pub overlay_rec: bool,
+    /// The overlay shows "Clip saved" and similar notices over the game.
+    pub overlay_toasts: bool,
 }
 
 impl Default for GeneralSettings {
@@ -314,6 +330,8 @@ impl Default for GeneralSettings {
             copy_discord_export: true,
             preview_sound: true,
             tray_hint_shown: false,
+            overlay_rec: true,
+            overlay_toasts: true,
         }
     }
 }
@@ -377,6 +395,39 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_is_fourth_hotkey() {
+        assert_eq!(Hotkey::ALL[3], Hotkey::Overlay);
+        assert_eq!(
+            &Hotkey::ALL[..3],
+            &[Hotkey::SaveClip, Hotkey::Record, Hotkey::Screenshot]
+        );
+        assert_eq!(HotkeySettings::default().get(Hotkey::Overlay), "Alt+Z");
+    }
+
+    #[test]
+    fn overlay_conflict_is_reported() {
+        let mut keys = HotkeySettings::default();
+        keys.set(Hotkey::Overlay, "alt+f10".into());
+        assert_eq!(
+            keys.find("Alt+F10", Hotkey::Overlay),
+            Some(Hotkey::SaveClip)
+        );
+        keys.swap(Hotkey::Overlay, Hotkey::SaveClip);
+        assert_eq!(keys.get(Hotkey::SaveClip), "alt+f10");
+        assert_eq!(keys.get(Hotkey::Overlay), "Alt+F10");
+    }
+
+    #[test]
+    fn old_config_without_overlay_fields_loads_defaults() {
+        let s: Settings =
+            toml::from_str("[hotkeys]\nsave_clip = \"Alt+F10\"\n[general]\nautostart = false\n")
+                .unwrap();
+        assert_eq!(s.hotkeys.overlay, "Alt+Z");
+        assert!(s.general.overlay_rec && s.general.overlay_toasts);
+        assert!(!s.general.autostart);
+    }
 
     #[test]
     fn missing_file_gives_defaults() {

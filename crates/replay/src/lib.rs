@@ -90,6 +90,9 @@ pub struct EngineConfig {
     pub recording_prefix: String,
     pub screenshot_prefix: String,
     pub audio: AudioConfig,
+    /// For [`CaptureChoice::ActiveGame`]: the game that was in front before the overlay panel
+    /// took focus. Used only to pick the first target; never restarts a running engine.
+    pub game_hint: Option<isize>,
 }
 
 /// Audio bitrates: the mix and game tracks are what people listen to; the mic is speech.
@@ -106,6 +109,4 @@ pub fn needs_restart(old: &EngineConfig, new: &EngineConfig) -> bool {
         || old.bitrate != new.bitrate
         || old.buffer_dir != new.buffer_dir
         || old.audio.system_device != new.audio.system_device
-        || old.audio.mic_enabled != new.audio.mic_enabled
-        || old.audio.mic_device != new.audio.mic_device
 }

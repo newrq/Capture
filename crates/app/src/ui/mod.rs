@@ -5,18 +5,26 @@ mod anim;
 mod cleanup;
 mod devices;
 mod drawer;
+mod dropdown;
+mod fade;
 mod feed;
 mod icons;
 mod keys;
 mod library;
+mod modal;
+mod overlay;
 mod playback;
 mod recorder;
 mod settings;
+mod shift;
 mod sidebar;
+mod smooth_scroll;
 mod strings;
 mod targets;
 mod theme;
 mod toast;
+mod transition;
+mod veil;
 mod video;
 mod viewer;
 mod widgets;
@@ -36,13 +44,15 @@ use iced::time::{self, Instant};
 use iced::widget::canvas::{self, Cache};
 use iced::widget::{column, container, mouse_area, row, space, stack};
 use iced::window::{self, Direction};
-use iced::{Animation, Color, Element, Length, Size, Subscription, Task};
+use iced::{Animation, Color, Element, Length, Padding, Size, Subscription, Task, Vector};
 
 use ::library::{Command, Item, ItemId, LibraryHandle};
 
 use platform::TrayEvent;
 
 use self::anim::Anims;
+use self::dropdown::MenuId;
+use self::transition::Transition;
 
 /// Screen to open first. Set from the command line, e.g. `--page=settings --tab=keys`, or
 /// `--open=<video>` to start in the player. `--minimized` (autostart) starts in the tray.
@@ -95,30 +105,9 @@ pub struct Launch {
 }
 
 pub fn run(paths: AppPaths, settings: Settings, start: StartView, launch: Launch) -> iced::Result {
-    let icon = crate::icon_art::render(64, false)
-        .map_err(|err| tracing::warn!(error = %err, "window icon picture is broken"))
-        .ok()
-        .and_then(|rgba| {
-            window::icon::from_rgba(rgba, 64, 64)
-                .map_err(|err| tracing::warn!(error = %err, "window icon not accepted"))
-                .ok()
-        });
-    let window = window::Settings {
-        size: Size::new(1440.0, 920.0),
-        visible: !start.hidden,
-        icon,
-        // Closing goes through `Message::Close`: to the tray or a clean exit.
-        exit_on_close_request: false,
-        min_size: Some(Size::new(1040.0, 680.0)),
-        decorations: false,
-        platform_specific: window::settings::PlatformSpecific {
-            undecorated_shadow: true,
-            corner_preference: window::settings::platform::CornerPreference::Round,
-            ..Default::default()
-        },
-        ..window::Settings::default()
-    };
-    let app = iced::application(
+    // A daemon: the main window plus the overlay windows. It does not end when a window
+    // closes; `App::quit` ends it.
+    let app = iced::daemon(
         move || {
             App::boot(
                 paths.clone(),
@@ -133,19 +122,74 @@ pub fn run(paths: AppPaths, settings: Settings, start: StartView, launch: Launch
     theme::FONT_FILES
         .into_iter()
         .fold(app, |app, bytes| app.font(bytes))
-        .title(|_: &App| strings::APP_NAME.to_owned())
-        .theme(|_: &App| theme::app_theme())
+        .title(|_: &App, _| strings::APP_NAME.to_owned())
+        .theme(|app: &App, id| {
+            if app.is_main(id) {
+                theme::app_theme()
+            } else {
+                theme::overlay_theme()
+            }
+        })
+        .style(|_: &App, theme: &iced::Theme| iced::theme::Style {
+            background_color: theme.palette().background,
+            text_color: theme.palette().text,
+        })
         .subscription(App::subscription)
-        .window(window)
         .default_font(theme::FONT)
         .antialiasing(true)
         .run()
+}
+
+/// The main window as it opens: hidden when the app starts minimized to the tray.
+fn main_window_settings(hidden: bool) -> window::Settings {
+    let icon = crate::icon_art::render(64, false)
+        .map_err(|err| tracing::warn!(error = %err, "window icon picture is broken"))
+        .ok()
+        .and_then(|rgba| {
+            window::icon::from_rgba(rgba, 64, 64)
+                .map_err(|err| tracing::warn!(error = %err, "window icon not accepted"))
+                .ok()
+        });
+    window::Settings {
+        size: Size::new(1440.0, 920.0),
+        visible: !hidden,
+        icon,
+        // Closing goes through `Message::Close`: to the tray or a clean exit.
+        exit_on_close_request: false,
+        min_size: Some(Size::new(1040.0, 680.0)),
+        decorations: false,
+        platform_specific: window::settings::PlatformSpecific {
+            undecorated_shadow: true,
+            corner_preference: window::settings::platform::CornerPreference::Round,
+            ..Default::default()
+        },
+        ..window::Settings::default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Library,
     Settings,
+}
+
+/// What fills the window: one of the pages, a screenshot or the clip player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scene {
+    Library,
+    Settings,
+    Viewer,
+    Player,
+}
+
+/// The player covers everything; a screenshot opens only over the library page.
+pub fn scene_for(player_open: bool, viewer_open: bool, page: Page) -> Scene {
+    match (player_open, viewer_open, page) {
+        (true, _, _) => Scene::Player,
+        (false, true, Page::Library) => Scene::Viewer,
+        (false, _, Page::Library) => Scene::Library,
+        (false, _, Page::Settings) => Scene::Settings,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -201,6 +245,8 @@ pub enum Toggle {
     SaveNotify,
     CopyDiscord,
     PreviewSound,
+    OverlayRec,
+    OverlayToasts,
 }
 
 impl Toggle {
@@ -216,6 +262,8 @@ impl Toggle {
             Self::SaveNotify => &mut s.general.notify_on_save,
             Self::CopyDiscord => &mut s.general.copy_discord_export,
             Self::PreviewSound => &mut s.general.preview_sound,
+            Self::OverlayRec => &mut s.general.overlay_rec,
+            Self::OverlayToasts => &mut s.general.overlay_toasts,
         }
     }
 
@@ -231,6 +279,8 @@ impl Toggle {
             Self::SaveNotify => s.general.notify_on_save,
             Self::CopyDiscord => s.general.copy_discord_export,
             Self::PreviewSound => s.general.preview_sound,
+            Self::OverlayRec => s.general.overlay_rec,
+            Self::OverlayToasts => s.general.overlay_toasts,
         }
     }
 }
@@ -291,11 +341,29 @@ pub enum AnimKey {
     Tags,
     Toast,
     Drawer,
+    /// The player's modal window.
+    Modal,
+    /// A card fading in (new) or out (deleted).
+    Appear(ItemId),
+    /// The list of a select box.
+    Menu(MenuId),
+    /// The "move to the recycle bin?" question on a card.
+    Confirm(ItemId),
+    /// The cleanup window.
+    Cleanup,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    WindowFound(Option<window::Id>),
+    /// Something that happened in one window: the main window handles it as before,
+    /// overlay windows have their own handling (an Esc there never closes the player).
+    InWindow(window::Id, Box<Message>),
+    /// The overlay panel and HUD.
+    Overlay(overlay::Msg),
+    /// A screenshot asked for from the overlay panel.
+    Screenshot,
+    /// "What to record" picked in the overlay panel.
+    SetTarget(targets::Target),
     WindowResized(Size),
     Frame(Instant),
     DragWindow,
@@ -305,6 +373,11 @@ pub enum Message {
     Close,
 
     Navigate(Page),
+    /// Opens a select box, or closes it when it is the open one.
+    ToggleMenu(MenuId),
+    CloseMenu,
+    /// A line picked in a select box: the list closes, then the message runs.
+    MenuPick(Box<Message>),
     ToggleTags,
     PickTag(String),
     ClearTag,
@@ -422,6 +495,21 @@ pub struct App {
     window: Option<window::Id>,
     /// Logical width of the window; the library header adapts to it.
     window_width: f32,
+    window_height: f32,
+    /// Screen changes dip through the background.
+    scene: Transition<Scene>,
+    /// The screenshot still drawn while the viewer fades out.
+    last_viewer: Option<ItemId>,
+    /// The closed player (file already released) drawn while it fades out.
+    leaving_player: Option<playback::Screen>,
+    /// Settings tab content changes dip through the background.
+    tab_fx: Transition<Tab>,
+    /// The grid dips through the background when its filter, sort or tag changes.
+    grid_fx: Transition<library::GridKey>,
+    /// Cards deleted from the grid, drawn while they fade out.
+    leaving: library::Leaving,
+    /// The first library snapshot arrived; later new items fade in.
+    items_loaded: bool,
     now: Instant,
     anims: Anims<AnimKey>,
 
@@ -457,7 +545,9 @@ pub struct App {
     encoders: Option<media::EncoderSupport>,
     codec_tip: String,
     buffer_disk: Option<platform::DiskInfo>,
+    /// Stays set while the window fades out; `cleanup_open` says whether it is wanted.
     cleanup: Option<cleanup::Cleanup>,
+    cleanup_open: bool,
     /// Out-of-the-box folders; read once, the view compares against them every frame.
     default_storage: StorageSettings,
     batch: Option<cleanup::Batch>,
@@ -466,6 +556,11 @@ pub struct App {
 
     /// Card that shows "move to the recycle bin?".
     confirm: Option<ItemId>,
+    /// The card whose question was last animated in; `sync_motion` follows `confirm`.
+    confirm_shown: Option<ItemId>,
+    open_menu: Option<MenuId>,
+    /// The list last animated in; `sync_motion` follows `open_menu`.
+    menu_shown: Option<MenuId>,
     toast: Option<toast::Toast>,
     toast_on: bool,
     drawer: Option<drawer::Draft>,
@@ -474,6 +569,7 @@ pub struct App {
     viewer: Option<ItemId>,
 
     recorder: recorder::Recorder,
+    overlay: overlay::Overlay,
     /// Monitors and windows for the "what to record" lists; filled on the Recording tab.
     monitors: Vec<capture::MonitorInfo>,
     windows: Vec<targets::WindowRow>,
@@ -502,6 +598,7 @@ impl App {
         start: StartView,
         launch: Launch,
     ) -> (Self, Task<Message>) {
+        anim::set_reduced_motion(!platform::animations_enabled());
         let glow = [theme::MUTED, theme::SOFT];
         let seconds = settings.capture.buffer_seconds;
         let custom_length = !capture_core::settings::BUFFER_PRESETS.contains(&seconds);
@@ -511,6 +608,26 @@ impl App {
             saving: false,
             window: None,
             window_width: 1440.0,
+            window_height: 900.0,
+            scene: Transition::new(
+                scene_for(false, false, start.page),
+                anim::ms(140),
+                anim::ms(260),
+            ),
+            last_viewer: None,
+            leaving_player: None,
+            tab_fx: Transition::new(start.tab, anim::ms(100), anim::ms(200)),
+            grid_fx: Transition::new(
+                library::GridKey {
+                    filter: Filter::All,
+                    sort: SortOrder::Newest,
+                    tag: None,
+                },
+                anim::ms(100),
+                anim::ms(200),
+            ),
+            leaving: library::Leaving::default(),
+            items_loaded: false,
             now: Instant::now(),
             anims: Anims::new(),
             page: start.page,
@@ -538,16 +655,21 @@ impl App {
             codec_tip: strings::CODEC_TIP.to_owned(),
             buffer_disk: None,
             cleanup: None,
+            cleanup_open: false,
             default_storage: StorageSettings::default(),
             batch: None,
             limit_warned: false,
             confirm: None,
+            confirm_shown: None,
+            open_menu: None,
+            menu_shown: None,
             toast: None,
             toast_on: false,
             drawer: None,
             drawer_open: false,
             viewer: None,
             recorder: recorder::Recorder::default(),
+            overlay: overlay::Overlay::default(),
             monitors: Vec::new(),
             windows: Vec::new(),
             mic_test: None,
@@ -561,6 +683,8 @@ impl App {
             launch,
             settings,
         };
+        let (main, opened) = window::open(main_window_settings(start.hidden));
+        app.window = Some(main);
         let buffer_disk = app.refresh_buffer_disk();
         let open = match start.open {
             // Not in the library yet as far as the UI knows: no item id.
@@ -574,7 +698,7 @@ impl App {
             |found| Message::RecordingsRecovered(found.unwrap_or_default()),
         );
         let boot = Task::batch([
-            window::oldest().map(Message::WindowFound),
+            opened.then(window::size).map(Message::WindowResized),
             Task::perform(background(media::probe_encoders), Message::Encoders),
             buffer_disk,
             recover,
@@ -594,13 +718,16 @@ impl App {
                 | Message::Hover(_)
                 | Message::PreviewTick
                 | Message::Playback(playback::Msg::Tick)
+                | Message::Overlay(overlay::Msg::Level | overlay::Msg::SizeTick)
         );
         let task = self.handle(message);
+        self.sync_motion();
         self.sync_tray();
+        let overlay = self.sync_overlay(Instant::now());
         if quiet {
-            return task;
+            return Task::batch([task, overlay]);
         }
-        Task::batch([task, self.sync_capture()])
+        Task::batch([task, overlay, self.sync_capture()])
     }
 
     /// The tray icon and tooltip follow the recording (cheap: the tray skips equal states).
@@ -712,11 +839,26 @@ impl App {
         let now = Instant::now();
         self.now = now;
         match message {
-            Message::WindowFound(id) => {
-                self.window = id;
-                return self.with_window(|id| window::size(id).map(Message::WindowResized));
+            Message::InWindow(id, inner) => {
+                if self.is_main(id) {
+                    if matches!(*inner, Message::Overlay(overlay::Msg::Escape)) {
+                        return Task::none();
+                    }
+                    return self.handle(*inner);
+                }
+                return self.overlay_window_event(id, *inner);
             }
-            Message::WindowResized(size) => self.window_width = size.width,
+            Message::Overlay(msg) => return self.overlay_update(msg, now),
+            Message::Screenshot => return self.screenshot(),
+            Message::SetTarget(target) => {
+                if self.recording.is_none() {
+                    self.change(|s| targets::apply(s, target));
+                }
+            }
+            Message::WindowResized(size) => {
+                self.window_width = size.width;
+                self.window_height = size.height;
+            }
             Message::Frame(at) => {
                 self.now = at;
                 if self.glow.is_animating(at) {
@@ -766,7 +908,16 @@ impl App {
                 TrayEvent::Quit => return self.quit(),
             },
 
+            Message::ToggleMenu(id) => {
+                self.open_menu = (self.open_menu != Some(id)).then_some(id);
+            }
+            Message::CloseMenu => self.open_menu = None,
+            Message::MenuPick(inner) => {
+                self.open_menu = None;
+                return self.handle(*inner);
+            }
             Message::Navigate(page) => {
+                self.open_menu = None;
                 self.anims.set(AnimKey::Nav(self.page), false, now);
                 self.anims.set(AnimKey::Nav(page), true, now);
                 self.page = page;
@@ -786,7 +937,14 @@ impl App {
                 return Task::perform(open_folder(dir), |_| Message::Frame(Instant::now()));
             }
 
-            Message::Search(query) => self.search = query,
+            Message::Search(query) => {
+                let before = library::visible_ids(self);
+                self.search = query;
+                for id in library::newly_visible(&before, &library::visible_ids(self)) {
+                    self.anims
+                        .play(AnimKey::Appear(id), true, now, anim::ms(300));
+                }
+            }
             Message::ToggleRecording => self.toggle_recording(now),
             Message::SaveClip => self.save_clip(now),
             Message::Filter(filter) => {
@@ -795,7 +953,13 @@ impl App {
                 self.filter = filter;
             }
             Message::Sort(sort) => self.sort = sort,
-            Message::Hover(id) => self.set_hover(id, now),
+            Message::Hover(id) => {
+                // A card on its way to the recycle bin no longer reacts.
+                let leaving = id.is_some_and(|id| self.leaving.contains(id));
+                if !leaving {
+                    self.set_hover(id, now);
+                }
+            }
             Message::ToggleFavorite(id) => {
                 if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
                     item.favorite = !item.favorite;
@@ -808,6 +972,12 @@ impl App {
             Message::ConfirmDelete(id) => {
                 self.confirm = None;
                 self.preview = None;
+                if self.playback.is_none() && *self.scene.shown() == Scene::Library {
+                    // From the grid: the card fades out while the file goes to the bin.
+                    let fade = anim::ms(200);
+                    self.anims.set_timed(AnimKey::Appear(id), false, now, fade);
+                    self.leaving.start(id, now + fade);
+                }
                 // The player holds the file open; it closes before the file moves to the bin.
                 let close = if self.playback.as_ref().is_some_and(|p| p.id == id) {
                     self.close_player()
@@ -886,6 +1056,7 @@ impl App {
                 self.close_drawer(now);
             }
             Message::DrawerCancel => self.close_drawer(now),
+            Message::OpenItem(id) if self.leaving.contains(id) => {}
             Message::OpenItem(id) => match feed::find(&self.items, id) {
                 Some(item) if item.kind == ::library::Kind::Screenshot => {
                     self.viewer = Some(id);
@@ -938,6 +1109,10 @@ impl App {
                         self.show_toast(strings::RESTORE_FAILED.to_owned(), None, now);
                     }
                     ::library::Event::TrashFailed(id, _) => {
+                        if self.leaving.failed(*id) {
+                            self.anims
+                                .play(AnimKey::Appear(*id), true, now, anim::ms(300));
+                        }
                         let ours = self.batch.as_mut().is_some_and(|b| b.failed(*id));
                         if ours {
                             self.finish_batch(now);
@@ -947,7 +1122,23 @@ impl App {
                     }
                     _ => {}
                 }
-                let trashed = feed::apply(&mut self.items, &event);
+                if let ::library::Event::Upserted(item) = &event
+                    && self.items_loaded
+                    && feed::find(&self.items, item.id).is_none()
+                {
+                    self.anims
+                        .play(AnimKey::Appear(item.id), true, now, anim::ms(300));
+                }
+                if matches!(event, ::library::Event::Snapshot(_)) {
+                    self.items_loaded = true;
+                }
+                // A card still fading out stays in the list; `sync_motion` removes it later.
+                let trashed = match &event {
+                    ::library::Event::Trashed(item) if self.leaving.trashed(item.id, now) => {
+                        Some(item.clone())
+                    }
+                    _ => feed::apply(&mut self.items, &event),
+                };
                 if matches!(event, ::library::Event::Snapshot(_)) {
                     self.warn_about_limit(now);
                 }
@@ -979,6 +1170,7 @@ impl App {
             }
 
             Message::Tab(tab) => {
+                self.open_menu = None;
                 self.anims.set(AnimKey::Tab(self.tab), false, now);
                 self.anims.set(AnimKey::Tab(tab), true, now);
                 self.tab = tab;
@@ -1089,6 +1281,7 @@ impl App {
                 Some(Hotkey::SaveClip) => self.save_clip(now),
                 Some(Hotkey::Screenshot) => return self.screenshot(),
                 Some(Hotkey::Record) => self.toggle_recording(now),
+                Some(Hotkey::Overlay) => return self.overlay_update(overlay::Msg::Toggle, now),
                 None => {}
             },
             Message::HotkeysRegistered(results) => {
@@ -1102,7 +1295,10 @@ impl App {
                 }
             }
             Message::ScreenshotDone(result) => match result {
-                Ok(path) => self.saved(strings::SCREENSHOT_SAVED, &path, now),
+                Ok(path) => {
+                    self.overlay_notice(overlay::SavedKind::Screenshot, &path, now);
+                    self.saved(strings::SCREENSHOT_SAVED, &path, now);
+                }
                 Err(err) => {
                     tracing::warn!(error = %err, "screenshot failed");
                     self.show_toast(strings::SCREENSHOT_FAILED.to_owned(), None, now);
@@ -1128,17 +1324,25 @@ impl App {
                 }
             }
             Message::CleanupToggle(id) => {
-                if let Some(c) = &mut self.cleanup {
+                if self.cleanup_open
+                    && let Some(c) = &mut self.cleanup
+                {
                     c.toggle(id);
                 }
             }
             Message::CleanupCancel => {
                 tracing::debug!("cleanup window closed");
-                self.cleanup = None;
+                self.close_cleanup(now);
             }
             Message::CleanupConfirm => {
-                if let Some(c) = self.cleanup.take() {
-                    let ids: Vec<ItemId> = c.chosen(&self.items).iter().map(|i| i.id).collect();
+                let chosen = self
+                    .cleanup
+                    .as_ref()
+                    .filter(|_| self.cleanup_open)
+                    .map(|c| c.chosen(&self.items).iter().map(|i| i.id).collect());
+                if let Some(ids) = chosen {
+                    let ids: Vec<ItemId> = ids;
+                    self.close_cleanup(now);
                     for &id in &ids {
                         self.send(Command::Trash(id));
                     }
@@ -1158,8 +1362,10 @@ impl App {
             }
             Message::Key(event) => self.capture_hotkey(event, now),
             Message::Escape => {
-                if self.cleanup.is_some() {
-                    self.cleanup = None;
+                if self.open_menu.is_some() {
+                    self.open_menu = None;
+                } else if self.cleanup_open {
+                    self.close_cleanup(now);
                 } else if self.drawer_open {
                     self.close_drawer(now);
                 } else if self.confirm.is_some() {
@@ -1195,20 +1401,57 @@ impl App {
         Task::none()
     }
 
-    fn view(&self) -> Element<'_, Message> {
-        let page = match self.page {
-            Page::Library => library::view(self),
-            Page::Settings => settings::view(self),
+    fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if self.is_main(id) {
+            self.main_view()
+        } else {
+            self.overlay_view(id)
+        }
+    }
+
+    fn main_view(&self) -> Element<'_, Message> {
+        let colors = self.glow_colors();
+        let window = self.window_size();
+        let shown = *self.scene.shown();
+        let veil = self.scene.veil(self.now);
+        // The player has no sidebar: changes to or from it veil the whole window.
+        let whole = shown == Scene::Player
+            || *self.scene.target() == Scene::Player
+            || self.scene.from() == Some(&Scene::Player);
+        let player = self.playback.as_ref().or(self.leaving_player.as_ref());
+        let body: Element<'_, Message> = match (shown, player) {
+            (Scene::Player, Some(screen)) => {
+                let rise = Vector::new(0.0, 8.0 * self.scene.rise(self.now));
+                shift::shift(playback::view(self, screen), rise)
+            }
+            _ => {
+                let page = if shown == Scene::Settings {
+                    settings::view(self)
+                } else {
+                    library::view(self)
+                };
+                let page: Element<'_, Message> = if veil > 0.001 && !whole {
+                    // Window buttons stay put: the veil starts under them.
+                    let cover = container(veil::view(colors, window, veil)).padding(Padding {
+                        top: library::WINDOW_BAR_HEIGHT,
+                        ..Padding::ZERO
+                    });
+                    stack![page, cover].into()
+                } else {
+                    page
+                };
+                row![sidebar::view(self), page]
+                    .spacing(16)
+                    .height(Length::Fill)
+                    .into()
+            }
         };
-        let body: Element<'_, Message> = match &self.playback {
-            Some(screen) => playback::view(self, screen),
-            None => row![sidebar::view(self), page]
-                .spacing(16)
-                .height(Length::Fill)
-                .into(),
+        let body: Element<'_, Message> = if veil > 0.001 && whole {
+            stack![body, veil::view(colors, window, veil)].into()
+        } else {
+            body
         };
         let framed = resize_frame(container(body).padding(10).into());
-        let colors = self.glow_colors();
         let background = canvas::Canvas::new(ambient::Ambient {
             cache: &self.ambient,
             colors,
@@ -1222,13 +1465,19 @@ impl App {
         {
             layers = layers.push(drawer::overlay(self, draft, drawer_t));
         }
-        if let Some(c) = &self.cleanup {
-            layers = layers.push(cleanup::view(self, c));
+        let cleanup_t = self.anims.t(AnimKey::Cleanup, self.cleanup_open, self.now);
+        if let Some(c) = &self.cleanup
+            && cleanup_t > 0.01
+        {
+            layers = layers.push(cleanup::view(self, c, cleanup_t));
         }
         if let Some(screen) = &self.playback
             && let Some(which) = screen.modal
         {
-            layers = layers.push(playback::modal(screen, which));
+            let t = self.anims.t(AnimKey::Modal, screen.modal_open, self.now);
+            if t > 0.01 {
+                layers = layers.push(playback::modal(screen, which, t));
+            }
         }
         let toast_t = self.anims.t(AnimKey::Toast, self.toast_on, self.now);
         if let Some(toast) = &self.toast
@@ -1236,19 +1485,38 @@ impl App {
         {
             layers = layers.push(toast::view(toast, toast_t));
         }
-        layers.into()
+        smooth_scroll::wrap(layers.into())
     }
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = Vec::new();
-        if self.anims.is_animating(self.now) || self.glow.is_animating(self.now) {
+        if self.anims.is_animating(self.now)
+            || self.glow.is_animating(self.now)
+            || self.scene.is_animating()
+            || self.tab_fx.is_animating()
+            || self.grid_fx.is_animating()
+            || !self.leaving.is_empty()
+            || self.overlay_animating()
+        {
             subs.push(window::frames().map(Message::Frame));
+        }
+        if self.overlay.is_open() {
+            subs.push(
+                time::every(Duration::from_millis(100))
+                    .map(|_| Message::Overlay(overlay::Msg::Level)),
+            );
+            if self.recording.is_some() {
+                subs.push(
+                    time::every(Duration::from_secs(1))
+                        .map(|_| Message::Overlay(overlay::Msg::SizeTick)),
+                );
+            }
         }
         if self.dirty {
             subs.push(time::every(Duration::from_millis(400)).map(|_| Message::FlushSettings));
         }
         if let Some(screen) = &self.playback {
-            subs.push(iced::event::listen_with(playback::key_event));
+            subs.push(iced::event::listen_with(playback_key));
             let tick = if screen.is_animating() {
                 window::frames().map(|_| Message::Playback(playback::Msg::Tick))
             } else {
@@ -1261,9 +1529,13 @@ impl App {
         } else if self.drawer_open
             || self.confirm.is_some()
             || self.viewer.is_some()
-            || self.cleanup.is_some()
+            || self.cleanup_open
+            || self.open_menu.is_some()
         {
             subs.push(iced::event::listen_with(escape_key));
+        }
+        if self.overlay.is_open() {
+            subs.push(iced::event::listen_with(panel_escape));
         }
         subs.push(Subscription::run(device_stream));
         subs.push(Subscription::run_with(
@@ -1279,11 +1551,14 @@ impl App {
         if self.mic_test.is_some() {
             subs.push(time::every(Duration::from_millis(50)).map(|_| Message::MicLevels));
         }
-        if self.toast_on || self.recording.is_some() {
+        if self.toast_on || self.recording.is_some() || self.overlay.toast.is_some() {
             // Also moves the recording timer on the record button.
             subs.push(time::every(Duration::from_millis(250)).map(Message::Tick));
         }
-        subs.push(window::resize_events().map(|(_, size)| Message::WindowResized(size)));
+        subs.push(
+            window::resize_events()
+                .map(|(id, size)| Message::InWindow(id, Box::new(Message::WindowResized(size)))),
+        );
         subs.push(Subscription::run_with(
             feed::boot(&self.paths, &self.settings),
             feed::stream,
@@ -1292,6 +1567,11 @@ impl App {
     }
 
     // ---- helpers ----
+
+    /// Whether `id` is the main window (not an overlay window).
+    fn is_main(&self, id: window::Id) -> bool {
+        self.window == Some(id)
+    }
 
     fn with_window(&self, f: impl FnOnce(window::Id) -> Task<Message>) -> Task<Message> {
         self.window.map_or_else(Task::none, f)
@@ -1319,8 +1599,14 @@ impl App {
         };
         self.recorder.set_hotkeys(keys);
         self.sync_mic_test();
+        let game_hint = self.overlay.game_hint();
         let wanted = self.encoders.and_then(|support| {
-            recorder::engine_config(&self.settings, &support, self.recording.is_some())
+            recorder::engine_config(&self.settings, &support, self.recording.is_some()).map(
+                |mut config| {
+                    config.game_hint = game_hint;
+                    config
+                },
+            )
         });
         self.recorder.sync(wanted)
     }
@@ -1372,12 +1658,19 @@ impl App {
             return Task::none();
         }
         let source = recorder::capture_choice(&self.settings);
+        let game_hint = self.overlay.game_hint();
         let storage = &self.settings.storage;
         let (dir, format) = (storage.screenshots_dir.clone(), storage.screenshot_format);
         Task::perform(
             background(move || {
-                replay::screenshot_once(&source, &dir, format, strings::SCREENSHOT_PREFIX)
-                    .map_err(|err| err.to_string())
+                replay::screenshot_once(
+                    &source,
+                    game_hint,
+                    &dir,
+                    format,
+                    strings::SCREENSHOT_PREFIX,
+                )
+                .map_err(|err| err.to_string())
             }),
             |result| {
                 Message::ScreenshotDone(
@@ -1399,8 +1692,12 @@ impl App {
             EngineEvent::WaitingForWindow => {
                 self.show_toast(strings::WAITING_WINDOW.to_owned(), None, now);
             }
-            EngineEvent::ClipSaved(path) => self.saved(strings::CLIP_SAVED, &path, now),
+            EngineEvent::ClipSaved(path) => {
+                self.overlay_notice(overlay::SavedKind::Clip, &path, now);
+                self.saved(strings::CLIP_SAVED, &path, now);
+            }
             EngineEvent::ScreenshotSaved(path) => {
+                self.overlay_notice(overlay::SavedKind::Screenshot, &path, now);
                 self.saved(strings::SCREENSHOT_SAVED, &path, now);
             }
             EngineEvent::RecordingStarted(path) => {
@@ -1428,7 +1725,10 @@ impl App {
                         self.show_toast(strings::RECORDING_FAILED.to_owned(), None, now);
                         self.notify_windows(strings::RECORDING_FAILED);
                     }
-                    Some(path) => self.saved(strings::RECORDING_SAVED, &path, now),
+                    Some(path) => {
+                        self.overlay_notice(overlay::SavedKind::Recording, &path, now);
+                        self.saved(strings::RECORDING_SAVED, &path, now);
+                    }
                     None if broke => {
                         self.show_toast(strings::RECORDING_NOT_STARTED.to_owned(), None, now);
                     }
@@ -1539,6 +1839,9 @@ impl App {
         let window = cleanup::Cleanup::new(&self.items, self.limit_bytes());
         tracing::debug!(preselected = window.selected.len(), "cleanup window opened");
         self.cleanup = Some(window);
+        self.cleanup_open = true;
+        let open = anim::ms(modal::OPEN_MS);
+        self.anims.set_timed(AnimKey::Cleanup, true, now, open);
         self.confirm = None;
         self.set_hover(None, now);
     }
@@ -1571,6 +1874,12 @@ impl App {
     fn hide_toast(&mut self, now: Instant) {
         self.toast_on = false;
         self.anims.set(AnimKey::Toast, false, now);
+    }
+
+    fn close_cleanup(&mut self, now: Instant) {
+        self.cleanup_open = false;
+        let close = anim::ms(modal::CLOSE_MS);
+        self.anims.set_timed(AnimKey::Cleanup, false, now, close);
     }
 
     fn close_drawer(&mut self, now: Instant) {
@@ -1632,6 +1941,87 @@ impl App {
             }
         }
         self.hover = id;
+    }
+
+    /// Points every transition at the state `handle` left; runs after each message.
+    fn sync_motion(&mut self) {
+        let now = self.now;
+        if let Some(id) = self.viewer {
+            self.last_viewer = Some(id);
+        }
+        if self.open_menu != self.menu_shown {
+            let fade = anim::ms(dropdown::MS);
+            if let Some(old) = self.menu_shown {
+                self.anims.set_timed(AnimKey::Menu(old), false, now, fade);
+            }
+            if let Some(new) = self.open_menu {
+                self.anims.set_timed(AnimKey::Menu(new), true, now, fade);
+            }
+            self.menu_shown = self.open_menu;
+        }
+        if self.confirm != self.confirm_shown {
+            let fade = anim::ms(250);
+            if let Some(old) = self.confirm_shown {
+                self.anims
+                    .set_timed(AnimKey::Confirm(old), false, now, fade);
+            }
+            if let Some(new) = self.confirm {
+                self.anims.set_timed(AnimKey::Confirm(new), true, now, fade);
+            }
+            self.confirm_shown = self.confirm;
+        }
+        // Closed windows leave the tree once they have faded out.
+        if !self.cleanup_open && self.anims.t(AnimKey::Cleanup, false, now) <= 0.0 {
+            self.cleanup = None;
+        }
+        let scene = scene_for(self.playback.is_some(), self.viewer.is_some(), self.page);
+        let grid = library::GridKey {
+            filter: self.filter,
+            sort: self.sort,
+            tag: self.tag.clone(),
+        };
+        self.grid_fx.go(grid, now);
+        self.grid_fx.tick(now);
+        for id in self.leaving.due(now) {
+            self.items.retain(|i| i.id != id);
+        }
+        self.tab_fx.go(self.tab, now);
+        self.tab_fx.tick(now);
+        self.scene.go(scene, now);
+        // A zero-length change swaps at once and reports it here.
+        match self.scene.tick(now) {
+            Some(Scene::Viewer) if self.viewer.is_none() => self.last_viewer = None,
+            Some(Scene::Player) if self.playback.is_none() => self.leaving_player = None,
+            _ => {}
+        }
+    }
+
+    /// A select box wired to this app's open list and its animation.
+    fn dropdown<'a, T>(
+        &self,
+        id: MenuId,
+        options: Vec<T>,
+        selected: T,
+        on_select: impl Fn(T) -> Message + 'a,
+        glass: bool,
+    ) -> Element<'a, Message>
+    where
+        T: ToString + PartialEq + Clone + 'a,
+    {
+        let open = self.open_menu == Some(id);
+        let t = self.anims.t(AnimKey::Menu(id), open, self.now);
+        dropdown::view(id, options, selected, open, t, on_select, glass)
+    }
+
+    fn window_size(&self) -> Size {
+        Size::new(self.window_width, self.window_height)
+    }
+
+    /// The screenshot the library page shows instead of the grid.
+    fn shown_viewer(&self) -> Option<ItemId> {
+        (*self.scene.shown() == Scene::Viewer)
+            .then(|| self.viewer.or(self.last_viewer))
+            .flatten()
     }
 
     fn glow_colors(&self) -> [Color; 2] {
@@ -1707,24 +2097,48 @@ impl App {
     }
 }
 
-fn escape_key(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
+fn in_window(id: window::Id, message: Message) -> Message {
+    Message::InWindow(id, Box::new(message))
+}
+
+fn escape_key(event: iced::Event, _: iced::event::Status, id: window::Id) -> Option<Message> {
     match event {
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Escape),
             ..
-        }) => Some(Message::Escape),
+        }) => Some(in_window(id, Message::Escape)),
         _ => None,
     }
 }
 
+/// Esc for the overlay panel; the main window ignores it (it has its own Esc handling).
+fn panel_escape(event: iced::Event, _: iced::event::Status, id: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(in_window(id, Message::Overlay(overlay::Msg::Escape))),
+        _ => None,
+    }
+}
+
+/// Player keys, only from the window they were pressed in.
+fn playback_key(
+    event: iced::Event,
+    status: iced::event::Status,
+    id: window::Id,
+) -> Option<Message> {
+    playback::key_event(event, status, id).map(|message| in_window(id, message))
+}
+
 /// Focus changes and close requests (Alt+F4, the taskbar's "Close window").
-fn window_event(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
+fn window_event(event: iced::Event, _: iced::event::Status, id: window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(
             event @ (window::Event::CloseRequested
             | window::Event::Focused
             | window::Event::Unfocused),
-        ) => Some(Message::WindowEvent(event)),
+        ) => Some(in_window(id, Message::WindowEvent(event))),
         _ => None,
     }
 }
@@ -1992,6 +2406,19 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn scene_prefers_player() {
+        assert_eq!(scene_for(true, true, Page::Settings), Scene::Player);
+        assert_eq!(scene_for(false, false, Page::Settings), Scene::Settings);
+        assert_eq!(scene_for(false, false, Page::Library), Scene::Library);
+    }
+
+    #[test]
+    fn scene_viewer_only_on_library() {
+        assert_eq!(scene_for(false, true, Page::Library), Scene::Viewer);
+        assert_eq!(scene_for(false, true, Page::Settings), Scene::Settings);
+    }
+
+    #[test]
     fn shell_path_uses_backslashes() {
         assert_eq!(
             shell_path(std::path::Path::new(
@@ -2061,6 +2488,59 @@ mod tests {
     fn lone_modifier_is_ignored() {
         let key = Key::Named(Named::Alt);
         assert_eq!(hotkey_text(&key, code(Code::AltLeft), Modifiers::ALT), None);
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    fn app(dir: &std::path::Path) -> App {
+        let start = StartView {
+            page: Page::Library,
+            tab: Tab::Sound,
+            open: None,
+            hidden: true,
+        };
+        let launch = Launch {
+            instance_key: "Capture.test".into(),
+            manage_autostart: false,
+        };
+        App::boot(
+            AppPaths::in_root(&dir.join("data")),
+            Settings::default(),
+            start,
+            launch,
+        )
+        .0
+    }
+
+    #[test]
+    fn escape_in_another_window_leaves_the_main_window_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let main = app.window.unwrap();
+        app.open_menu = Some(dropdown::MenuId::Sort);
+        let _ = app.update(in_window(window::Id::unique(), Message::Escape));
+        assert_eq!(app.open_menu, Some(dropdown::MenuId::Sort));
+        let _ = app.update(in_window(main, Message::Escape));
+        assert_eq!(app.open_menu, None);
+    }
+
+    #[test]
+    fn resize_of_another_window_keeps_the_main_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let main = app.window.unwrap();
+        let _ = app.update(in_window(
+            main,
+            Message::WindowResized(Size::new(1200.0, 800.0)),
+        ));
+        let _ = app.update(in_window(
+            window::Id::unique(),
+            Message::WindowResized(Size::new(380.0, 700.0)),
+        ));
+        assert_eq!((app.window_width, app.window_height), (1200.0, 800.0));
     }
 }
 

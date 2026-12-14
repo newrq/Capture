@@ -12,7 +12,9 @@ pub use d3d::{Gpu, init_thread};
 pub use icon::Icon;
 pub use readback::{Bgra, read_bgra};
 pub use session::{Frame, Session};
-pub use targets::{MonitorInfo, Target, WindowInfo, active_game, find_window, monitors, windows};
+pub use targets::{
+    MonitorInfo, Target, WindowInfo, active_game, find_window, game_window, monitors, windows,
+};
 
 use thiserror::Error;
 

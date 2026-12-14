@@ -6,7 +6,9 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use audio::now_100ns;
-use capture::{Frame, Gpu, Session, Target, active_game, find_window, init_thread, read_bgra};
+use capture::{
+    Frame, Gpu, Session, Target, active_game, find_window, game_window, init_thread, read_bgra,
+};
 use encoder::{EncoderConfig, VideoEncoder};
 
 use crate::clip::StreamInfo;
@@ -24,6 +26,7 @@ pub(crate) enum VideoCmd {
 
 pub(crate) struct VideoJob {
     pub source: CaptureChoice,
+    pub game_hint: Option<isize>,
     pub encoder: String,
     pub fps: u32,
     pub bitrate: u64,
@@ -35,12 +38,13 @@ pub(crate) struct VideoJob {
 }
 
 /// Where to start: `None` while the chosen window is not open.
-pub(crate) fn initial_target(choice: &CaptureChoice) -> Option<Target> {
+pub(crate) fn initial_target(choice: &CaptureChoice, game_hint: Option<isize>) -> Option<Target> {
     match choice {
         CaptureChoice::Monitor(id) => Some(Target::Monitor(id.clone())),
         CaptureChoice::Window { exe, title } => find_window(exe, title).map(Target::Window),
         CaptureChoice::ActiveGame => Some(
             active_game()
+                .or_else(|| game_hint.and_then(game_window))
                 .map(Target::Window)
                 .unwrap_or_else(monitor_fallback),
         ),
@@ -136,7 +140,7 @@ fn run_inner(job: VideoJob) -> Result<(), ReplayError> {
         if job.stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        match initial_target(&job.source) {
+        match initial_target(&job.source, job.game_hint) {
             Some(target) => cap.switch(target),
             None if !waited => {
                 waited = true;

@@ -6,8 +6,8 @@ use capture_core::settings::{
 };
 use iced::font::Weight;
 use iced::widget::{
-    Space, button, column, container, pick_list, responsive, row, scrollable, slider, space, stack,
-    text, text_input, tooltip,
+    Space, button, column, container, responsive, row, scrollable, slider, space, stack, text,
+    text_input, tooltip,
 };
 use iced::{Alignment, Element, Length, Padding};
 
@@ -15,6 +15,7 @@ use library::query::{Usage, total_size, usage_level};
 use media::{EncoderSupport, VideoCodec};
 
 use super::devices::{self, Choice};
+use super::dropdown::MenuId;
 use super::icons::{self, icon};
 use super::keys::Issue;
 use super::library::window_bar;
@@ -97,7 +98,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let body = responsive(move |size| {
         let wide = size.width >= TWO_COLUMNS;
-        let content = match app.tab {
+        let content = match *app.tab_fx.shown() {
             Tab::Sound => sound(app, wide),
             Tab::Recording => recording(app, wide, size.width),
             Tab::Storage => storage(app, wide),
@@ -113,6 +114,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .height(Length::Fill)
         .into()
     });
+    let veil = app.tab_fx.veil(app.now);
+    let body: Element<'_, Message> = if veil > 0.001 {
+        stack![
+            body,
+            super::veil::view(app.glow_colors(), app.window_size(), veil)
+        ]
+        .into()
+    } else {
+        body.into()
+    };
 
     column![window_bar(), header, body]
         .spacing(16)
@@ -172,17 +183,18 @@ fn device_list<'a>(
         audio.system_device.as_deref()
     };
     let options = devices::options(app.devices.as_ref(), input, saved);
-    let list = pick_list(options.list, Some(options.selected), on_select)
-        .width(Length::Fill)
-        .padding([12, 14])
-        .style(theme::select)
-        .menu_style(theme::menu);
+    let id = if input {
+        MenuId::Microphone
+    } else {
+        MenuId::SystemAudio
+    };
+    let list = app.dropdown(id, options.list, options.selected, on_select, false);
     if options.missing {
         column![list, warning(strings::DEVICE_MISSING_HINT)]
             .spacing(8)
             .into()
     } else {
-        list.into()
+        list
     }
 }
 
@@ -447,11 +459,7 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
         let (list, selected) = targets::monitor_options(&app.monitors, capture.monitor.as_deref());
         field(
             strings::MONITOR,
-            pick_list(list, Some(selected), Message::Monitor)
-                .width(Length::Fill)
-                .padding([12, 14])
-                .style(theme::select)
-                .menu_style(theme::menu),
+            app.dropdown(MenuId::Monitor, list, selected, Message::Monitor, false),
         )
     } else {
         window_list(app)
@@ -793,6 +801,7 @@ fn action_name(key: Hotkey) -> &'static str {
         Hotkey::SaveClip => strings::KEY_SAVE_CLIP,
         Hotkey::Record => strings::KEY_RECORD,
         Hotkey::Screenshot => strings::KEY_SCREENSHOT,
+        Hotkey::Overlay => strings::KEY_OVERLAY,
     }
 }
 
@@ -887,6 +896,12 @@ fn general(app: &App) -> Element<'_, Message> {
             strings::PREVIEW_SOUND,
             Some(strings::PREVIEW_SOUND_TIP),
         ),
+        (
+            Toggle::OverlayRec,
+            strings::OVERLAY_SHOW_REC,
+            Some(strings::OVERLAY_TIP),
+        ),
+        (Toggle::OverlayToasts, strings::OVERLAY_SHOW_TOASTS, None),
     ];
     let last = items.len() - 1;
     let mut list = column![];

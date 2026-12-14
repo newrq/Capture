@@ -1,8 +1,8 @@
 //! Colors, fonts and widget styles from the approved mockups (`docs/PLAN.md`, section 8).
 
 use iced::font::{Family, Weight};
-use iced::widget::{button, container, pick_list, scrollable, slider, text_editor, text_input};
-use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, border, overlay, theme};
+use iced::widget::{button, container, scrollable, slider, text_editor, text_input};
+use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, border, theme};
 
 pub const INK: Color = Color::from_rgb8(0x0B, 0x0B, 0x0B);
 pub const PANEL: Color = Color::from_rgb8(0x1A, 0x1A, 0x1A);
@@ -40,17 +40,23 @@ pub fn font(weight: Weight) -> Font {
 }
 
 pub fn app_theme() -> Theme {
-    Theme::custom(
-        "Capture",
-        theme::Palette {
-            background: INK,
-            text: WHITE,
-            primary: WHITE,
-            success: SOFT,
-            warning: SOFT,
-            danger: SOFT,
-        },
-    )
+    Theme::custom("Capture", palette(INK))
+}
+
+/// The same look on a see-through window: overlay windows draw their own rounded panels.
+pub fn overlay_theme() -> Theme {
+    Theme::custom("Capture overlay", palette(Color::TRANSPARENT))
+}
+
+fn palette(background: Color) -> theme::Palette {
+    theme::Palette {
+        background,
+        text: WHITE,
+        primary: WHITE,
+        success: SOFT,
+        warning: SOFT,
+        danger: SOFT,
+    }
 }
 
 pub const fn alpha(color: Color, a: f32) -> Color {
@@ -393,43 +399,6 @@ pub fn range(_: &Theme, status: slider::Status) -> slider::Style {
     }
 }
 
-pub fn select(_: &Theme, status: pick_list::Status) -> pick_list::Style {
-    let open = !matches!(status, pick_list::Status::Active);
-    pick_list::Style {
-        text_color: WHITE,
-        placeholder_color: DIM,
-        handle_color: SOFT,
-        background: alpha(INK, if open { 0.6 } else { 0.45 }).into(),
-        border: line(white(if open { 0.24 } else { 0.12 }), 14.0),
-    }
-}
-
-pub fn select_glass(_: &Theme, status: pick_list::Status) -> pick_list::Style {
-    let open = !matches!(status, pick_list::Status::Active);
-    pick_list::Style {
-        text_color: SOFT,
-        placeholder_color: DIM,
-        handle_color: SOFT,
-        background: alpha(PANEL, if open { 0.7 } else { 0.46 }).into(),
-        border: line(white(0.08), PILL),
-    }
-}
-
-pub fn menu(_: &Theme) -> overlay::menu::Style {
-    overlay::menu::Style {
-        background: alpha(PANEL, 0.97).into(),
-        border: line(white(0.1), 16.0),
-        text_color: WHITE,
-        selected_text_color: WHITE,
-        selected_background: white(0.08).into(),
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-            offset: Vector::new(0.0, 24.0),
-            blur_radius: 60.0,
-        },
-    }
-}
-
 pub fn scroll(_: &Theme, status: scrollable::Status) -> scrollable::Style {
     let active = !matches!(status, scrollable::Status::Active { .. });
     let rail = scrollable::Rail {
@@ -536,6 +505,67 @@ pub fn check_box(on: bool) -> impl Fn(&Theme) -> container::Style {
         background: on.then(|| WHITE.into()),
         border: line(if on { WHITE } else { white(0.3) }, 7.0),
         ..container::Style::default()
+    }
+}
+
+// ---- select boxes (ui/dropdown.rs) ----
+
+/// The head of a select box; `glass` is the pill in the library header.
+pub fn select_head(glass: bool, open: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let lit = open || matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (background, border, text_color) = if glass {
+            (
+                alpha(PANEL, if lit { 0.7 } else { 0.46 }),
+                line(white(0.08), PILL),
+                SOFT,
+            )
+        } else {
+            (
+                alpha(INK, if lit { 0.6 } else { 0.45 }),
+                line(white(if lit { 0.24 } else { 0.12 }), 14.0),
+                WHITE,
+            )
+        };
+        button::Style {
+            background: Some(background.into()),
+            text_color,
+            border,
+            ..button::Style::default()
+        }
+    }
+}
+
+/// The floating list of a select box.
+pub fn menu_panel(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(alpha(PANEL, 0.97).into()),
+        border: line(white(0.1), 16.0),
+        text_color: Some(WHITE),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+            offset: Vector::new(0.0, 24.0),
+            blur_radius: 60.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// One line of the list; the chosen one keeps a soft highlight.
+pub fn menu_item(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = match (chosen, hovered) {
+            (_, true) => Some(white(0.1).into()),
+            (true, false) => Some(white(0.06).into()),
+            (false, false) => None,
+        };
+        button::Style {
+            background: fill,
+            text_color: WHITE,
+            border: border::rounded(10.0),
+            ..button::Style::default()
+        }
     }
 }
 

@@ -3,7 +3,8 @@
 use std::fmt;
 
 use capture::{MonitorInfo, WindowInfo};
-use capture_core::settings::WindowChoice;
+use capture_core::Settings;
+use capture_core::settings::{CaptureSource, WindowChoice};
 use iced::widget::image;
 
 use super::strings;
@@ -98,9 +99,132 @@ pub fn missing_saved(rows: &[WindowRow], saved: &WindowChoice) -> Option<String>
     }
 }
 
+/// One line of "what to record" in the overlay panel: a monitor or a window, in one list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Monitor(MonitorChoice),
+    Window { choice: WindowChoice, label: String },
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Monitor(m) => m.fmt(f),
+            Self::Window { label, .. } => f.write_str(label),
+        }
+    }
+}
+
+/// Open windows the overlay list offers besides monitors and the active game.
+const OVERLAY_WINDOWS: usize = 8;
+
+/// The overlay's source list and the current pick: monitors, the active game, open windows.
+pub fn source_options(
+    monitors: &[MonitorInfo],
+    windows: &[WindowRow],
+    settings: &Settings,
+) -> (Vec<Target>, Target) {
+    let capture = &settings.capture;
+    let (monitor_list, monitor_selected) = monitor_options(monitors, capture.monitor.as_deref());
+    let game = Target::Window {
+        choice: WindowChoice::ActiveGame,
+        label: strings::ACTIVE_GAME.to_owned(),
+    };
+    let mut list: Vec<Target> = vec![game.clone()];
+    list.extend(monitor_list.into_iter().map(Target::Monitor));
+    list.extend(
+        windows
+            .iter()
+            .take(OVERLAY_WINDOWS)
+            .map(|row| Target::Window {
+                choice: row.choice(),
+                label: strings::overlay_window(&row.title),
+            }),
+    );
+    let selected = match (capture.source, &capture.window) {
+        (CaptureSource::Monitor, _) => Target::Monitor(monitor_selected),
+        (CaptureSource::Window, WindowChoice::ActiveGame) => game,
+        (CaptureSource::Window, choice @ WindowChoice::Specific { title, .. }) => list
+            .iter()
+            .find(|t| matches!(t, Target::Window { choice: c, .. } if c == choice))
+            .cloned()
+            .unwrap_or_else(|| Target::Window {
+                choice: choice.clone(),
+                label: strings::window_not_running(title),
+            }),
+    };
+    if !list.contains(&selected) {
+        list.push(selected.clone());
+    }
+    (list, selected)
+}
+
+/// Puts `target` into the settings: source kind and monitor or window together.
+pub fn apply(settings: &mut Settings, target: Target) {
+    let capture = &mut settings.capture;
+    match target {
+        Target::Monitor(m) => {
+            capture.source = CaptureSource::Monitor;
+            capture.monitor = m.id;
+        }
+        Target::Window { choice, .. } => {
+            capture.source = CaptureSource::Window;
+            capture.window = choice;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_source_list_has_game_monitors_and_windows() {
+        let monitors = vec![MonitorInfo {
+            id: "D1".into(),
+            width: 1920,
+            height: 1080,
+            primary: true,
+        }];
+        let windows = vec![WindowRow {
+            title: "Discord".into(),
+            exe: "discord.exe".into(),
+            icon: None,
+        }];
+        let mut settings = Settings::default();
+        settings.capture.source = CaptureSource::Window;
+        settings.capture.window = WindowChoice::ActiveGame;
+        let (list, selected) = source_options(&monitors, &windows, &settings);
+        assert_eq!(selected.to_string(), "Активная игра");
+        assert!(list.iter().any(|t| t.to_string() == "Окно: Discord"));
+        assert!(
+            list.iter()
+                .any(|t| matches!(t, Target::Monitor(m) if m.id.as_deref() == Some("D1")))
+        );
+    }
+
+    #[test]
+    fn source_change_sets_kind_and_target_together() {
+        let mut settings = Settings::default();
+        let (list, _) = source_options(&[], &[], &settings);
+        let monitor = list
+            .iter()
+            .find(|t| matches!(t, Target::Monitor(_)))
+            .cloned()
+            .unwrap();
+        settings.capture.source = CaptureSource::Window;
+        apply(&mut settings, monitor);
+        assert_eq!(settings.capture.source, CaptureSource::Monitor);
+        apply(
+            &mut settings,
+            Target::Window {
+                choice: WindowChoice::ActiveGame,
+                label: String::new(),
+            },
+        );
+        assert_eq!(settings.capture.source, CaptureSource::Window);
+        assert_eq!(settings.capture.window, WindowChoice::ActiveGame);
+    }
 
     fn monitor(id: &str, primary: bool) -> MonitorInfo {
         MonitorInfo {

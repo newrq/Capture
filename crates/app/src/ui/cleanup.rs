@@ -3,17 +3,15 @@
 use std::collections::HashSet;
 
 use iced::font::Weight;
-use iced::widget::{
-    Space, button, column, container, image, mouse_area, opaque, row, scrollable, space, text,
-};
+use iced::widget::{Space, button, column, container, image, row, scrollable, space, text};
 use iced::{Alignment, ContentFit, Element, Length};
 use library::query::{cleanup_plan, total_size};
 use library::{Item, ItemId};
 
+use super::fade::{Fade, fade_status, fade_style};
 use super::icons::{self, icon};
 use super::library::local_time;
 use super::theme::{self, DIM, SOFT};
-use super::widgets::caption;
 use super::{App, Message, strings};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -98,21 +96,24 @@ impl Batch {
 }
 
 /// The modal window over the whole app.
-pub fn view<'a>(app: &'a App, cleanup: &'a Cleanup) -> Element<'a, Message> {
+pub fn view<'a>(app: &'a App, cleanup: &'a Cleanup, t: f32) -> Element<'a, Message> {
     let items = &app.items;
     let chosen = cleanup.chosen(items);
     let freed = cleanup.freed(items);
     let count = chosen.len();
 
     let body: Element<'a, Message> = if items.is_empty() {
-        caption(strings::CLEAN_EMPTY)
+        text(strings::CLEAN_EMPTY)
+            .size(12)
+            .color(DIM.fade(t))
+            .into()
     } else {
         let rows = oldest_first(items)
             .into_iter()
-            .map(|item| file_row(item, cleanup.selected.contains(&item.id)));
+            .map(|item| file_row(item, cleanup.selected.contains(&item.id), t));
         scrollable(column(rows).spacing(2))
             .spacing(6)
-            .style(theme::scroll)
+            .style(fade_status(theme::scroll, t))
             .height(Length::Fill)
             .into()
     };
@@ -122,12 +123,12 @@ pub fn view<'a>(app: &'a App, cleanup: &'a Cleanup) -> Element<'a, Message> {
         button(text(strings::CANCEL).font(theme::font(Weight::Medium)))
             .height(40)
             .padding([10, 18])
-            .style(theme::outline)
+            .style(fade_status(theme::outline, t))
             .on_press(Message::CleanupCancel),
         button(text(strings::clean_confirm(count)).font(theme::font(Weight::Semibold)))
             .height(40)
             .padding([10, 18])
-            .style(theme::primary)
+            .style(fade_status(theme::primary, t))
             .on_press_maybe((count > 0).then_some(Message::CleanupConfirm)),
     ]
     .spacing(10);
@@ -140,8 +141,8 @@ pub fn view<'a>(app: &'a App, cleanup: &'a Cleanup) -> Element<'a, Message> {
                 app.settings.storage.limit_gb,
                 freed
             ))
-            .color(SOFT),
-            caption(strings::CLEAN_HINT),
+            .color(SOFT.fade(t)),
+            text(strings::CLEAN_HINT).size(12).color(DIM.fade(t)),
             body,
             buttons,
         ]
@@ -151,32 +152,19 @@ pub fn view<'a>(app: &'a App, cleanup: &'a Cleanup) -> Element<'a, Message> {
     .width(Length::Fill)
     .max_width(640)
     .height(Length::Fill)
-    .max_height(720)
-    .style(theme::drawer);
-
-    let scrim = mouse_area(
-        container(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::fill(theme::alpha(theme::INK, 0.55), 0.0)),
-    )
-    .on_press(Message::CleanupCancel);
-    let centered = container(opaque(panel))
-        .padding(40)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
-    iced::widget::stack![scrim, centered].into()
+    .max_height(720);
+    super::modal::frame(panel, t, app.cleanup_open, Message::CleanupCancel)
 }
 
-fn file_row(item: &Item, on: bool) -> Element<'_, Message> {
+fn file_row(item: &Item, on: bool, t: f32) -> Element<'_, Message> {
     let check = container(if on {
-        Element::from(icon(icons::CHECK, 14.0, theme::INK))
+        Element::from(icon(icons::CHECK, 14.0, theme::INK.fade(t)))
     } else {
         Space::new().into()
     })
     .center_x(22)
     .center_y(22)
-    .style(theme::check_box(on));
+    .style(fade_style(theme::check_box(on), t));
 
     let thumb: Element<'_, Message> = match &item.thumb {
         Some(path) => image(image::Handle::from_path(path))
@@ -184,11 +172,12 @@ fn file_row(item: &Item, on: bool) -> Element<'_, Message> {
             .width(64)
             .height(36)
             .border_radius(8.0)
+            .opacity(t)
             .into(),
         None => container(Space::new())
             .width(64)
             .height(36)
-            .style(theme::fill(theme::LINE, 8.0))
+            .style(fade_style(theme::fill(theme::LINE, 8.0), t))
             .into(),
     };
 
@@ -196,7 +185,7 @@ fn file_row(item: &Item, on: bool) -> Element<'_, Message> {
         .spacing(6)
         .align_y(Alignment::Center);
     if item.favorite {
-        title = title.push(icon(icons::STAR_FILLED, 12.0, SOFT));
+        title = title.push(icon(icons::STAR_FILLED, 12.0, SOFT.fade(t)));
     }
     let info = column![
         container(title).clip(true),
@@ -206,7 +195,7 @@ fn file_row(item: &Item, on: bool) -> Element<'_, Message> {
             strings::size(item.size)
         ))
         .size(12)
-        .color(DIM),
+        .color(DIM.fade(t)),
     ]
     .spacing(2)
     .width(Length::Fill);
@@ -218,7 +207,7 @@ fn file_row(item: &Item, on: bool) -> Element<'_, Message> {
     )
     .width(Length::Fill)
     .padding([8, 10])
-    .style(theme::tag_item(on))
+    .style(fade_status(theme::tag_item(on), t))
     .on_press(Message::CleanupToggle(item.id))
     .into()
 }

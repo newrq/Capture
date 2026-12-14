@@ -35,13 +35,14 @@ pub(crate) fn save(picture: &Bgra, format: ImageFormat, path: &Path) -> Result<(
 /// call it off the UI thread.
 pub fn screenshot_once(
     source: &CaptureChoice,
+    game_hint: Option<isize>,
     dir: &Path,
     format: ImageFormat,
     prefix: &str,
 ) -> Result<PathBuf, ReplayError> {
     init_thread();
     let gpu = Arc::new(Gpu::new()?);
-    let target = initial_target(source).ok_or(ReplayError::NoWindow)?;
+    let target = initial_target(source, game_hint).ok_or(ReplayError::NoWindow)?;
     let session = match Session::start(Arc::clone(&gpu), &target) {
         Ok(session) => session,
         Err(capture::CaptureError::NoMonitor) => {

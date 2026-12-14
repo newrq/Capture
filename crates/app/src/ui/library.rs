@@ -2,28 +2,33 @@
 
 use std::f32::consts::PI;
 
+use super::dropdown::MenuId;
+use super::fade::{Fade, fade_status, fade_style};
 use super::icons::{self, icon};
 use super::theme::{self, DIM, INK, LINE, MUTED, SOFT, mix, white};
 use super::widgets::caption;
 use super::{AnimKey, App, Filter, Message, SortOrder, feed, strings};
 use iced::font::Weight;
 use iced::gradient::Linear;
+use std::collections::HashMap;
+
+use iced::time::Instant;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Space, button, column, container, image, mouse_area, pick_list, responsive, row, scrollable,
-    space, stack, text, text_input,
+    Space, button, column, container, image, mouse_area, responsive, row, scrollable, space, stack,
+    text, text_input,
 };
 use iced::{
     Alignment, Background, Color, ContentFit, Element, Gradient, Length, Padding, Radians, Theme,
 };
 use library::query::{self, KindFilter, Query, Sort};
-use library::{Item, Kind};
+use library::{Item, ItemId, Kind};
 
 const CARD_MIN: f32 = 232.0;
 const GAP: f32 = 14.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    if let Some(item) = app.viewer.and_then(|id| feed::find(&app.items, id)) {
+    if let Some(item) = app.shown_viewer().and_then(|id| feed::find(&app.items, id)) {
         return super::viewer::view(app, item);
     }
     let fit = HeaderFit::for_window(app.window_width);
@@ -31,25 +36,28 @@ pub fn view(app: &App) -> Element<'_, Message> {
         window_bar(),
         header(app, fit),
         filter_bar(app, fit),
-        grid(app)
+        grid_layer(app)
     ]
     .spacing(16)
     .width(Length::Fill)
     .into()
 }
 
+/// Height of the window button strip at the top of every screen.
+pub const WINDOW_BAR_HEIGHT: f32 = 32.0;
+
 /// Drag area with the window buttons; shared by every screen.
 pub fn window_bar<'a>() -> Element<'a, Message> {
     let control = |glyph, msg, close| {
         button(container(icon(glyph, 12.0, SOFT)).center(Length::Fill))
             .width(44)
-            .height(32)
+            .height(WINDOW_BAR_HEIGHT)
             .padding(0)
             .style(theme::window_control(close))
             .on_press(msg)
     };
     row![
-        mouse_area(space().width(Length::Fill).height(32))
+        mouse_area(space().width(Length::Fill).height(WINDOW_BAR_HEIGHT))
             .on_press(Message::DragWindow)
             .on_double_click(Message::ToggleMaximize),
         control(icons::MINIMIZE, Message::Minimize, false),
@@ -317,12 +325,13 @@ fn filter_bar(app: &App, fit: HeaderFit) -> Element<'_, Message> {
     if fit == HeaderFit::Narrow {
         bar = bar.push(search_field(app).width(220));
     }
-    bar.push(
-        pick_list(SortOrder::ALL, Some(app.sort), Message::Sort)
-            .padding([10, 16])
-            .style(theme::select_glass)
-            .menu_style(theme::menu),
-    )
+    bar.push(app.dropdown(
+        MenuId::Sort,
+        SortOrder::ALL.to_vec(),
+        app.sort,
+        Message::Sort,
+        true,
+    ))
     .into()
 }
 
@@ -344,15 +353,108 @@ fn sort(order: SortOrder) -> Sort {
     }
 }
 
-/// Items that pass the filter, tag and search, in the chosen order.
+/// What the grid is filtered and sorted by; a change dips the grid through the background.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridKey {
+    pub filter: Filter,
+    pub sort: SortOrder,
+    pub tag: Option<String>,
+}
+
+/// Items that pass the filter, tag and search, in the chosen order (as currently shown).
 fn visible(app: &App) -> Vec<&Item> {
+    let key = app.grid_fx.shown();
     let q = Query {
-        kind: kind_filter(app.filter),
-        tag: app.tag.as_deref(),
+        kind: kind_filter(key.filter),
+        tag: key.tag.as_deref(),
         search: &app.search,
-        sort: sort(app.sort),
+        sort: sort(key.sort),
     };
     query::select(&app.items, &q)
+}
+
+pub fn visible_ids(app: &App) -> Vec<ItemId> {
+    visible(app).iter().map(|i| i.id).collect()
+}
+
+/// Ids in `after` that were not in `before`: cards that should fade in.
+pub fn newly_visible(before: &[ItemId], after: &[ItemId]) -> Vec<ItemId> {
+    after
+        .iter()
+        .copied()
+        .filter(|id| !before.contains(id))
+        .collect()
+}
+
+/// Cards deleted from the grid. The file goes to the recycle bin at once; the card stays
+/// in the list, fading out, until both its fade has ended and the bin has answered.
+#[derive(Debug, Default)]
+pub struct Leaving {
+    /// When the fade ends, and whether the file is already in the bin.
+    cards: HashMap<ItemId, (Instant, bool)>,
+}
+
+impl Leaving {
+    pub fn start(&mut self, id: ItemId, fade_ends: Instant) {
+        self.cards.insert(id, (fade_ends, false));
+    }
+
+    pub fn contains(&self, id: ItemId) -> bool {
+        self.cards.contains_key(&id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cards.is_empty()
+    }
+
+    /// The bin took the file. `true`: keep the card in the list until `due` returns it;
+    /// `false`: the fade is over (or it was not ours), remove it now.
+    pub fn trashed(&mut self, id: ItemId, now: Instant) -> bool {
+        match self.cards.get_mut(&id) {
+            Some((ends, done)) if now < *ends => {
+                *done = true;
+                true
+            }
+            Some(_) => {
+                self.cards.remove(&id);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// The bin refused the file: the card comes back. `false` when it was not ours.
+    pub fn failed(&mut self, id: ItemId) -> bool {
+        self.cards.remove(&id).is_some()
+    }
+
+    /// Cards whose fade ended after their file went to the bin: remove them from the list.
+    pub fn due(&mut self, now: Instant) -> Vec<ItemId> {
+        let ids: Vec<ItemId> = self
+            .cards
+            .iter()
+            .filter(|(_, (ends, done))| *done && now >= *ends)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &ids {
+            self.cards.remove(id);
+        }
+        ids
+    }
+}
+
+/// The grid, under a veil while the filter, sort or tag changes.
+fn grid_layer(app: &App) -> Element<'_, Message> {
+    let veil = app.grid_fx.veil(app.now);
+    if veil > 0.001 {
+        stack![
+            grid(app),
+            super::veil::view(app.glow_colors(), app.window_size(), veil)
+        ]
+        .into()
+    } else {
+        grid(app)
+    }
 }
 
 fn grid(app: &App) -> Element<'_, Message> {
@@ -422,6 +524,8 @@ fn thumb_background(stops: &[(f32, Color)]) -> Background {
 fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
     let hovered = app.hover == Some(clip.id);
     let t = app.anims.t(AnimKey::Card(clip.id), hovered, app.now);
+    // New cards fade in and rise; deleted ones fade out before they go.
+    let appear = app.anims.t(AnimKey::Appear(clip.id), true, app.now);
     let thumb_h = (width - 14.0) * 9.0 / 16.0;
 
     let preview = app.preview_frame(clip.id);
@@ -439,6 +543,7 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
             .width(Length::Fill)
             .height(thumb_h)
             .border_radius(theme::RADIUS_THUMB)
+            .opacity(appear)
             .into(),
         None => {
             let [top, bottom] = feed::glow(clip).unwrap_or([theme::LINE, theme::PANEL]);
@@ -447,10 +552,13 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
             container(Space::new())
                 .width(Length::Fill)
                 .height(thumb_h)
-                .style(move |_: &Theme| container::Style {
-                    background: Some(scene_bg),
-                    border: iced::border::rounded(theme::RADIUS_THUMB),
-                    ..container::Style::default()
+                .style(move |_: &Theme| {
+                    container::Style {
+                        background: Some(scene_bg),
+                        border: iced::border::rounded(theme::RADIUS_THUMB),
+                        ..container::Style::default()
+                    }
+                    .fade(appear)
                 })
                 .into()
         }
@@ -463,10 +571,13 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
     let shade = container(Space::new())
         .width(Length::Fill)
         .height(thumb_h)
-        .style(move |_: &Theme| container::Style {
-            background: Some(shade_bg),
-            border: iced::border::rounded(theme::RADIUS_THUMB),
-            ..container::Style::default()
+        .style(move |_: &Theme| {
+            container::Style {
+                background: Some(shade_bg),
+                border: iced::border::rounded(theme::RADIUS_THUMB),
+                ..container::Style::default()
+            }
+            .fade(appear)
         });
     let badge_text = match (clip.kind, clip.duration_ms) {
         (Kind::Screenshot, _) => strings::SCREENSHOT_BADGE.to_owned(),
@@ -474,9 +585,14 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
         (Kind::Video, None) => String::new(),
     };
     let badge = container(
-        container(text(badge_text).size(12).font(theme::font(Weight::Medium)))
-            .padding([2, 8])
-            .style(theme::badge),
+        container(
+            text(badge_text)
+                .size(12)
+                .font(theme::font(Weight::Medium))
+                .color(theme::WHITE.fade(appear)),
+        )
+        .padding([2, 8])
+        .style(fade_style(theme::badge, appear)),
     )
     .align_right(Length::Fill)
     .align_bottom(thumb_h)
@@ -484,7 +600,9 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
 
     let mut layers = stack![scene, shade, badge];
     let confirming = app.confirm == Some(clip.id);
-    if t > 0.01 && !confirming {
+    let leaving = app.leaving.contains(clip.id);
+    let confirm_t = app.anims.t(AnimKey::Confirm(clip.id), confirming, app.now);
+    if t > 0.01 && !confirming && !leaving {
         let action = |glyph, msg| {
             button(container(icon(glyph, 16.0, theme::WHITE)).center(Length::Fill))
                 .width(40)
@@ -512,21 +630,25 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
         );
     }
 
-    if confirming {
+    if confirm_t > 0.01 {
+        let ct = confirm_t;
+        // A fading-out question no longer answers clicks.
         let to_trash = button(text(strings::TO_TRASH).font(theme::font(Weight::Semibold)))
             .height(36)
             .padding([8, 12])
-            .style(theme::primary)
-            .on_press(Message::ConfirmDelete(clip.id));
+            .style(fade_status(theme::primary, ct))
+            .on_press_maybe(confirming.then_some(Message::ConfirmDelete(clip.id)));
         let cancel = button(text(strings::CANCEL))
             .height(36)
             .padding([8, 12])
-            .style(theme::outline)
-            .on_press(Message::CancelDelete);
+            .style(fade_status(theme::outline, ct))
+            .on_press_maybe(confirming.then_some(Message::CancelDelete));
         layers = layers.push(
             container(
                 column![
-                    text(strings::ASK_TRASH).font(theme::font(Weight::Medium)),
+                    text(strings::ASK_TRASH)
+                        .font(theme::font(Weight::Medium))
+                        .color(theme::WHITE.fade(ct)),
                     row![to_trash, cancel].spacing(6),
                 ]
                 .spacing(10)
@@ -535,29 +657,34 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
             .center_x(Length::Fill)
             .center_y(thumb_h)
             .padding(8)
-            .style(theme::confirm_scrim),
+            .style(fade_style(theme::confirm_scrim, ct)),
         );
     }
 
     let mut title_row = row![].spacing(6).align_y(Alignment::Center);
     if clip.favorite {
-        title_row = title_row.push(icon(icons::STAR_FILLED, 13.0, theme::WHITE));
+        title_row = title_row.push(icon(icons::STAR_FILLED, 13.0, theme::WHITE.fade(appear)));
     }
     title_row = title_row.push(
         text(&clip.title)
             .size(15)
             .font(theme::font(Weight::Medium))
+            .color(theme::WHITE.fade(appear))
             .wrapping(Wrapping::None),
     );
     let info = column![
         container(title_row).clip(true),
         row![
-            caption(strings::when(
+            text(strings::when(
                 chrono::Local::now(),
                 local_time(clip.created_ms)
-            )),
+            ))
+            .size(12)
+            .color(DIM.fade(appear)),
             space().width(Length::Fill),
-            caption(strings::size(clip.size))
+            text(strings::size(clip.size))
+                .size(12)
+                .color(DIM.fade(appear))
         ],
     ]
     .spacing(3)
@@ -571,7 +698,8 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
             left: 7.0,
         })
         .width(width)
-        .style(theme::card(t));
+        .style(fade_style(theme::card(t), appear));
+    let body = super::shift::shift(body, iced::Vector::new(0.0, 8.0 * (1.0 - appear)));
     mouse_area(body)
         .on_press(Message::OpenItem(clip.id))
         .on_enter(Message::Hover(Some(clip.id)))
@@ -588,6 +716,58 @@ pub fn local_time(ms: i64) -> chrono::DateTime<chrono::Local> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newly_visible_only_new() {
+        assert_eq!(newly_visible(&[1, 2, 3], &[2, 3, 4, 5]), vec![4, 5]);
+        assert!(newly_visible(&[1, 2], &[1]).is_empty());
+    }
+
+    fn ms(base: Instant, ms: u64) -> Instant {
+        base + std::time::Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn keeps_card_until_fade_ends() {
+        let t = Instant::now();
+        let mut leaving = Leaving::default();
+        leaving.start(1, ms(t, 200));
+        assert!(leaving.contains(1));
+        assert!(
+            leaving.trashed(1, ms(t, 50)),
+            "keep it drawn while it fades"
+        );
+        assert!(leaving.due(ms(t, 199)).is_empty());
+        assert_eq!(leaving.due(ms(t, 200)), vec![1]);
+        assert!(!leaving.contains(1));
+    }
+
+    #[test]
+    fn untrashed_card_waits_for_the_answer() {
+        let t = Instant::now();
+        let mut leaving = Leaving::default();
+        leaving.start(1, ms(t, 200));
+        assert!(leaving.due(ms(t, 300)).is_empty());
+        assert!(
+            leaving.contains(1),
+            "still hidden until the recycle bin answers"
+        );
+        assert!(
+            !leaving.trashed(1, ms(t, 350)),
+            "late answer: remove at once"
+        );
+        assert!(!leaving.contains(1));
+    }
+
+    #[test]
+    fn failed_trash_brings_card_back() {
+        let t = Instant::now();
+        let mut leaving = Leaving::default();
+        leaving.start(1, ms(t, 200));
+        assert!(leaving.failed(1));
+        assert!(!leaving.contains(1));
+        assert!(!leaving.failed(2));
+    }
 
     #[test]
     fn header_fit_by_window_width() {

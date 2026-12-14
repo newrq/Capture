@@ -553,9 +553,89 @@ pub fn cleaned(n: usize, freed: u64) -> String {
     )
 }
 
+// ---- In-game overlay (phase 9) ----
+
+pub const KEY_OVERLAY: &str = "Открыть или закрыть оверлей";
+pub const OVERLAY_IDLE: &str = "Запись не идёт";
+pub const OVERLAY_RECORDING: &str = "Идёт запись";
+pub const OVERLAY_BUFFER_OFF: &str = "Буфер выключен";
+pub const OVERLAY_START: &str = "Начать запись";
+pub const OVERLAY_STOP: &str = "Остановить запись";
+pub const OVERLAY_SAVE_CLIP: &str = "Сохранить клип";
+pub const OVERLAY_SCREENSHOT: &str = "Скриншот";
+pub const OVERLAY_SAVED: &str = "Сохранено";
+pub const OVERLAY_SHOT_SAVED: &str = "Сохранён";
+pub const OVERLAY_NO_BUFFER: &str = "буфер выключен";
+pub const OVERLAY_BUFFER: &str = "Буфер повтора";
+pub const OVERLAY_SOURCE: &str = "Что записываем";
+pub const OVERLAY_SOURCE_NOTE: &str = "После смены буфер начнётся заново";
+pub const OVERLAY_SOURCE_LOCKED: &str = "Сменить можно после остановки записи";
+pub const OVERLAY_MIC: &str = "Микрофон";
+pub const OVERLAY_MIC_OFF: &str = "Микрофон выключен: в запись идёт тишина";
+pub const OVERLAY_MIC_NOTE: &str = "Смена микрофона не прерывает запись";
+pub const OVERLAY_CLIPS: &str = "Клипы";
+pub const OVERLAY_OPEN_APP: &str = "Открыть Capture";
+pub const OVERLAY_SHOW_REC: &str = "Показывать «REC» во время записи";
+pub const OVERLAY_SHOW_TOASTS: &str = "Показывать уведомления о сохранении";
+pub const OVERLAY_TIP: &str = "Оверлей открывается в игре по своей клавише. В играх в эксклюзивном полноэкранном режиме его не видно — выберите в игре «Окно без рамки». В записи, клипах и скриншотах оверлея нет.";
+pub const OVERLAY_REC: &str = "REC";
+pub const OVERLAY_CLIP_SAVED: &str = "Клип сохранён";
+pub const OVERLAY_SHOT_DONE: &str = "Скриншот сохранён";
+pub const OVERLAY_RECORDING_SAVED: &str = "Запись сохранена";
+
+/// "Окно: Discord" in the overlay source list.
+pub fn overlay_window(title: &str) -> String {
+    format!("Окно: {title}")
+}
+
+/// "Буфер: 2 мин".
+pub fn overlay_buffer(seconds: u32) -> String {
+    format!("Буфер: {}", buffer_length(seconds))
+}
+
+/// "последние 2 мин" under "Сохранено".
+pub fn overlay_last(seconds: u32) -> String {
+    format!("последние {}", buffer_length(seconds))
+}
+
+/// "34,2 из 50 ГБ" with a limit, "34,2 ГБ" without.
+pub fn overlay_storage(used: u64, limit_gb: Option<u32>) -> String {
+    match limit_gb {
+        Some(limit) => {
+            let used = size(used);
+            let number = used.trim_end_matches(" ГБ").trim_end_matches(" МБ");
+            if used.ends_with(" ГБ") {
+                format!("{number} из {limit} ГБ")
+            } else {
+                format!("{used} из {limit} ГБ")
+            }
+        }
+        None => size(used),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffer_label_uses_short_lengths() {
+        assert_eq!(overlay_buffer(120), "Буфер: 2 мин");
+        assert_eq!(overlay_buffer(30), "Буфер: 30 с");
+        assert_eq!(overlay_buffer(900), "Буфер: 15 мин");
+        assert_eq!(overlay_last(120), "последние 2 мин");
+    }
+
+    #[test]
+    fn storage_line_with_and_without_limit() {
+        let used = (34.2 * 1024.0 * 1024.0 * 1024.0) as u64;
+        assert_eq!(overlay_storage(used, Some(50)), "34,2 из 50 ГБ");
+        assert_eq!(overlay_storage(used, None), "34,2 ГБ");
+        assert_eq!(
+            overlay_storage(7 * 1024 * 1024, Some(50)),
+            "7,0 МБ из 50 ГБ"
+        );
+    }
 
     #[test]
     fn recording_time_format() {

@@ -3,10 +3,13 @@ resolver = "3"
 members = [
     "crates/app",
     "crates/audio",
+    "crates/capture",
     "crates/core",
+    "crates/encoder",
     "crates/library",
     "crates/media",
     "crates/platform",
+    "crates/replay",
 ]
 
 [workspace.package]
@@ -21,7 +24,10 @@ capture-core = { path = "crates/core" }
 library = { path = "crates/library" }
 media = { path = "crates/media" }
 audio = { path = "crates/audio" }
+capture = { path = "crates/capture" }
+encoder = { path = "crates/encoder" }
 platform = { path = "crates/platform" }
+replay = { path = "crates/replay" }
 windows = "0.62"
 windows-core = "0.62"
 ffmpeg-next = "9.1"
@@ -42,6 +48,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 rfd = "0.18"
 tempfile = "3"
+nnnoiseless = { version = "0.5", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

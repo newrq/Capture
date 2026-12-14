@@ -1,6 +1,7 @@
 //! Thin wrapper over FFmpeg (`ffmpeg-next`): media info and thumbnails.
 
 mod encoders;
+mod image;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 mod probe;
@@ -9,6 +10,7 @@ mod thumb;
 use std::path::PathBuf;
 
 pub use encoders::{EncoderSupport, VideoCodec, pick, probe_encoders};
+pub use image::{ImageKind, save_image};
 pub use probe::{MediaInfo, MediaKind, probe};
 use std::sync::OnceLock;
 pub use thumb::{Rgb, Thumbnail, glow_colors, thumbnail};

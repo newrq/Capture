@@ -1,0 +1,25 @@
+[package]
+name = "replay"
+description = "Replay buffer for Capture: capture engine, on-disk packet ring, clip saving"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+audio.workspace = true
+capture.workspace = true
+capture-core.workspace = true
+encoder.workspace = true
+media.workspace = true
+chrono.workspace = true
+ffmpeg-next.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

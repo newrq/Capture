@@ -1,6 +1,6 @@
 [package]
 name = "audio"
-description = "Audio devices for Capture: WASAPI endpoint list and change watcher"
+description = "Audio for Capture: WASAPI devices and capture, noise suppression, mixing"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+nnnoiseless.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 windows = { workspace = true, features = [
@@ -15,6 +16,7 @@ windows = { workspace = true, features = [
     "Win32_Media_Audio",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Performance",
     "Win32_System_Variant",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_Devices_FunctionDiscovery",

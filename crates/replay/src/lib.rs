@@ -1,0 +1,92 @@
+//! Replay buffer for Capture.
+//!
+//! The [`Engine`] captures the screen and sound on its own threads, keeps the last minutes as
+//! segment files on disk ([`ring`]) and, on [`Command::SaveClip`], copies them into a clip file
+//! without re-encoding ([`clip`]).
+
+pub mod clip;
+mod engine;
+mod naming;
+pub mod ring;
+pub mod segment;
+mod shot;
+mod sound;
+mod video;
+
+use std::path::PathBuf;
+
+pub use audio::NoiseConfig;
+pub use capture_core::settings::{Container, ImageFormat};
+pub use engine::{Command, Engine, EngineEvent, Failure, FailureKind};
+pub use shot::screenshot_once;
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ReplayError {
+    #[error("file error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("FFmpeg error: {0}")]
+    Ffmpeg(#[from] ffmpeg_next::Error),
+    #[error("media error: {0}")]
+    Media(#[from] media::MediaError),
+    #[error("capture error: {0}")]
+    Capture(#[from] capture::CaptureError),
+    #[error("encoder error: {0}")]
+    Encoder(#[from] encoder::EncoderError),
+    #[error("audio error: {0}")]
+    Audio(#[from] audio::AudioError),
+    #[error("the buffer has no video yet")]
+    Empty,
+    #[error("the window to record is not open")]
+    NoWindow,
+}
+
+/// What to record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureChoice {
+    /// A monitor by device name; `None` (or an unplugged one) is the primary monitor.
+    Monitor(Option<String>),
+    /// A window of a program, found again by its executable and title.
+    Window { exe: String, title: String },
+    /// The fullscreen window in front; the primary monitor while there is none.
+    ActiveGame,
+}
+
+/// Sound settings for the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioConfig {
+    /// Output device whose sound is recorded; `None` is the Windows default.
+    pub system_device: Option<String>,
+    pub system_gain: f32,
+    pub mic_enabled: bool,
+    pub mic_device: Option<String>,
+    pub mic_gain: f32,
+    pub noise: NoiseConfig,
+}
+
+/// Everything the engine needs; a change means restarting it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EngineConfig {
+    pub source: CaptureChoice,
+    /// FFmpeg video encoder name (from `media::probe_encoders`).
+    pub encoder: String,
+    pub fps: u32,
+    /// Video bits per second.
+    pub bitrate: u64,
+    pub buffer_seconds: u32,
+    pub buffer_dir: PathBuf,
+    pub clips_dir: PathBuf,
+    pub container: Container,
+    pub screenshots_dir: PathBuf,
+    pub screenshot_format: ImageFormat,
+    /// File name starts, in the interface language ("Клип", "Скриншот").
+    pub clip_prefix: String,
+    pub screenshot_prefix: String,
+    pub audio: AudioConfig,
+}
+
+/// Audio bitrates: the mix and game tracks are what people listen to; the mic is speech.
+pub(crate) const MIX_BITRATE: usize = 192_000;
+pub(crate) const GAME_BITRATE: usize = 160_000;
+pub(crate) const MIC_BITRATE: usize = 96_000;

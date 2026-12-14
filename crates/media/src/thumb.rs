@@ -58,7 +58,7 @@ pub fn thumbnail(path: &Path, max_width: u32, out: &Path) -> Result<Thumbnail, M
         scaling::Flags::BILINEAR,
     )?
     .run(&rgb, &mut yuv)?;
-    let jpeg = encode_jpeg(&yuv)?;
+    let jpeg = encode_jpeg(&yuv, JPEG_QSCALE)?;
 
     let tmp = out.with_extension("jpg.tmp");
     std::fs::write(&tmp, jpeg)?;
@@ -151,7 +151,8 @@ fn decode_frame(path: &Path) -> Result<frame::Video, MediaError> {
     Ok(picture)
 }
 
-fn encode_jpeg(picture: &frame::Video) -> Result<Vec<u8>, MediaError> {
+/// Encodes a full-range YUV 4:2:0 picture as JPEG; `qscale` is 2 (best) to 31.
+pub(crate) fn encode_jpeg(picture: &frame::Video, qscale: i32) -> Result<Vec<u8>, MediaError> {
     let codec = encoder::find(codec::Id::MJPEG).ok_or(ffmpeg_next::Error::EncoderNotFound)?;
     let mut enc = codec::context::Context::new_with_codec(codec)
         .encoder()
@@ -162,12 +163,12 @@ fn encode_jpeg(picture: &frame::Video) -> Result<Vec<u8>, MediaError> {
     enc.set_color_range(color::Range::JPEG);
     enc.set_time_base(Rational(1, 1));
     enc.set_flags(codec::Flags::QSCALE);
-    enc.set_global_quality(JPEG_QSCALE * QP2LAMBDA);
+    enc.set_global_quality(qscale * QP2LAMBDA);
     let mut enc = enc.open_as(codec)?;
 
     let mut frame = picture.clone();
     frame.set_pts(Some(0));
-    frame.set_quality((JPEG_QSCALE * QP2LAMBDA) as usize);
+    frame.set_quality((qscale * QP2LAMBDA) as usize);
     enc.send_frame(&frame)?;
     enc.send_eof()?;
 

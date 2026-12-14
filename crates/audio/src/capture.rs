@@ -228,6 +228,17 @@ impl AudioPlayer {
         Ok(frames * CHANNELS == samples.len())
     }
 
+    /// Drops everything queued (pause, seek) and keeps the stream ready.
+    pub fn reset(&mut self) -> Result<(), AudioError> {
+        // SAFETY: Stop, Reset and Start on our own initialized client, in the order WASAPI needs.
+        unsafe {
+            self.client.Stop()?;
+            self.client.Reset()?;
+            self.client.Start()?;
+        }
+        Ok(())
+    }
+
     /// Samples still waiting to be played, per channel.
     pub fn queued(&self) -> Result<u32, AudioError> {
         // SAFETY: the client is running.

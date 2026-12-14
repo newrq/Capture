@@ -5,10 +5,12 @@ members = [
     "crates/audio",
     "crates/capture",
     "crates/core",
+    "crates/editor",
     "crates/encoder",
     "crates/library",
     "crates/media",
     "crates/platform",
+    "crates/player",
     "crates/replay",
 ]
 
@@ -21,12 +23,14 @@ license = "GPL-3.0-only"
 
 [workspace.dependencies]
 capture-core = { path = "crates/core" }
+editor = { path = "crates/editor" }
 library = { path = "crates/library" }
 media = { path = "crates/media" }
 audio = { path = "crates/audio" }
 capture = { path = "crates/capture" }
 encoder = { path = "crates/encoder" }
 platform = { path = "crates/platform" }
+player = { path = "crates/player" }
 replay = { path = "crates/replay" }
 windows = "0.62"
 windows-core = "0.62"

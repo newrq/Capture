@@ -50,6 +50,121 @@ pub fn trashed(title: &str) -> String {
 pub const BACK: &str = "Назад";
 pub const COPY: &str = "Копировать";
 pub const SHOW_IN_EXPLORER: &str = "Открыть в проводнике";
+
+// ---- Player ----
+
+pub const FOR_DISCORD: &str = "Для Discord";
+pub const LOOP_PART: &str = "Повтор куска";
+pub const SOUND: &str = "Звук";
+pub const TRACK_GAME: &str = "Игра и система";
+pub const TRACK_MIC: &str = "Микрофон";
+pub const TRACK_ONLY: &str = "Громкость";
+pub const TRACKS_HINT: &str =
+    "Громкость дорожек влияет на прослушивание и экспорт. Сам файл не меняется.";
+pub const MUTED: &str = "выкл.";
+pub const SPEED: &str = "Скорость";
+pub const ABOUT_CLIP: &str = "О клипе";
+pub const NO_DESCRIPTION: &str = "Описания нет";
+pub const TRIM: &str = "Обрезка";
+pub const PRECISE: &str = "Точно по кадру";
+pub const PRECISE_TIP: &str = "Без галочки клип режется по ближайшему ключевому кадру: быстро и без потери качества, точность до секунды. С галочкой видео перекодируется ровно по ручкам: дольше.";
+pub const RESET: &str = "Сбросить";
+pub const CUT: &str = "Обрезать";
+pub const SAVE_TRIMMED: &str = "Сохранить обрезанный клип";
+pub const SAVE_COPY: &str = "Сохранить копию";
+pub const SAVE_COPY_HINT: &str = "Оригинал останется в библиотеке";
+pub const REPLACE_ORIGINAL: &str = "Заменить оригинал";
+pub const REPLACE_ORIGINAL_HINT: &str = "Оригинал уйдёт в корзину Windows";
+pub const TRIMMING: &str = "Обрезаем…";
+pub const TRIMMED: &str = "Обрезанный клип сохранён";
+pub const TRIM_FAILED: &str = "Не удалось обрезать клип";
+pub const TRIM_SUFFIX: &str = "обрезка";
+pub const ASK_TRASH_HINT: &str = "Его можно будет восстановить из корзины Windows.";
+pub const PLAYER_FAILED: &str = "Не удалось открыть клип";
+
+pub const EXPORT_TITLE: &str = "Экспорт для Discord";
+pub const SIZE_LIMIT: &str = "Лимит размера";
+pub const OWN_LIMIT: &str = "Своё";
+pub const MEGABYTES: &str = "МБ";
+pub const WHAT_TO_EXPORT: &str = "Что экспортировать";
+pub const EXPORT_PART: &str = "Выбранный кусок";
+pub const EXPORT_WHOLE: &str = "Весь клип";
+pub const EXPORT_MIX_HINT: &str = "Звук игры и микрофона сведём по ползункам плеера.";
+pub const EXPORT: &str = "Экспортировать";
+pub const EXPORTING: &str = "Перекодируем…";
+pub const EXPORT_DONE_CLIPBOARD: &str =
+    "Готово. Файл скопирован в буфер обмена: откройте Discord и нажмите Ctrl+V.";
+pub const EXPORT_DONE: &str = "Готово. Файл сохранён в папку экспорта.";
+pub const EXPORT_FAILED: &str = "Не удалось экспортировать клип";
+pub const SHOW_IN_FOLDER: &str = "Показать в папке";
+pub const CLOSE: &str = "Закрыть";
+pub const EXPORT_SUFFIX: &str = "Discord";
+
+pub fn limit_label(mb: u32) -> String {
+    if mb >= 1000 {
+        format!("{} ГБ", mb / 1000)
+    } else {
+        format!("{mb} МБ")
+    }
+}
+
+pub fn limit_hint(mb: u32) -> &'static str {
+    match mb {
+        20 => "Бесплатный Discord",
+        50 => "Nitro Basic",
+        1000 => "Nitro",
+        _ => "Своё значение",
+    }
+}
+
+/// "Будет 720p, 60 кадров/с" and the quality words.
+pub fn export_forecast(height: u32, fps: f64, quality: editor::Quality) -> (String, &'static str) {
+    let words = match quality {
+        editor::Quality::Good => "хорошее качество",
+        editor::Quality::Ok => "нормальное качество",
+        editor::Quality::Low => {
+            "клип слишком длинный для этого лимита: качество будет низким, лучше обрезать"
+        }
+    };
+    (
+        format!("Будет {height}p, {} кадров/с", fps.round() as u32),
+        words,
+    )
+}
+
+/// "1:05" or "1:02:03".
+pub fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.0).floor() as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// "0:12,4": seconds with tenths, for the trim handles.
+pub fn clock_tenths(seconds: f64) -> String {
+    let tenths = (seconds.max(0.0) * 10.0).round() as u64;
+    format!("{}:{:02},{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+pub fn selection_line(a: f64, b: f64) -> String {
+    format!(
+        "С {} до {}, длина {}",
+        clock_tenths(a),
+        clock_tenths(b),
+        clock_tenths(b - a)
+    )
+}
+
+pub fn speed_label(speed: f64) -> String {
+    let text = if speed.fract() == 0.0 {
+        format!("{speed:.0}")
+    } else {
+        format!("{speed}")
+    };
+    format!("{}×", text.replace('.', ","))
+}
 pub const DELETE: &str = "Удалить";
 pub const COPIED: &str = "Скопировано — можно вставить в Discord";
 pub const COPY_FAILED: &str = "Не удалось скопировать файл";
@@ -443,6 +558,17 @@ mod tests {
     fn buffer_lengths() {
         assert_eq!(buffer_length(30), "30 с");
         assert_eq!(buffer_length(120), "2 мин");
+    }
+
+    #[test]
+    fn player_times() {
+        assert_eq!(clock(65.9), "1:05");
+        assert_eq!(clock(3723.0), "1:02:03");
+        assert_eq!(clock_tenths(12.44), "0:12,4");
+        assert_eq!(clock_tenths(75.0), "1:15,0");
+        assert_eq!(speed_label(0.25), "0,25×");
+        assert_eq!(speed_label(2.0), "2×");
+        assert_eq!(limit_label(1000), "1 ГБ");
     }
 
     #[test]

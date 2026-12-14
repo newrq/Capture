@@ -1,0 +1,23 @@
+[package]
+name = "editor"
+description = "Clip editing for Capture: trimming and the Discord export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+encoder.workspace = true
+media.workspace = true
+player.workspace = true
+ffmpeg-next.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+media = { workspace = true, features = ["fixtures"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

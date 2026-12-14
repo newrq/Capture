@@ -1,0 +1,22 @@
+[package]
+name = "player"
+description = "Clip playback for Capture: FFmpeg decoding, track mixing, timing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+audio.workspace = true
+media.workspace = true
+ffmpeg-next.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+media = { workspace = true, features = ["fixtures"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

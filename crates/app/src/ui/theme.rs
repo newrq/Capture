@@ -259,6 +259,14 @@ pub fn glass_button(_: &Theme, status: button::Status) -> button::Style {
 }
 
 pub fn primary(_: &Theme, status: button::Status) -> button::Style {
+    if status == button::Status::Disabled {
+        return button::Style {
+            background: Some(alpha(WHITE, 0.12).into()),
+            text_color: MUTED,
+            border: border::rounded(PILL),
+            ..button::Style::default()
+        };
+    }
     button::Style {
         background: Some(if hovered(status) { SOFT } else { WHITE }.into()),
         text_color: INK,

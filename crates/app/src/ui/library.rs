@@ -412,7 +412,16 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
     let t = app.anims.t(AnimKey::Card(clip.id), hovered, app.now);
     let thumb_h = (width - 14.0) * 9.0 / 16.0;
 
+    let preview = app.preview_frame(clip.id);
     let scene: Element<'a, Message> = match &clip.thumb {
+        _ if preview.is_some() => super::video::view(
+            clip.id.unsigned_abs(),
+            preview,
+            super::video::Fit::Cover,
+            theme::RADIUS_THUMB,
+            Length::Fill,
+            thumb_h,
+        ),
         Some(path) => image(image::Handle::from_path(path))
             .content_fit(ContentFit::Cover)
             .width(Length::Fill)

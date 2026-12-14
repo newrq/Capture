@@ -9,6 +9,7 @@ mod feed;
 mod icons;
 mod keys;
 mod library;
+mod playback;
 mod recorder;
 mod settings;
 mod sidebar;
@@ -16,6 +17,7 @@ mod strings;
 mod targets;
 mod theme;
 mod toast;
+mod video;
 mod viewer;
 mod widgets;
 
@@ -40,11 +42,13 @@ use ::library::{Command, Item, ItemId, LibraryHandle};
 
 use self::anim::Anims;
 
-/// Screen to open first. Set from the command line, e.g. `--page=settings --tab=keys`.
-#[derive(Debug, Clone, Copy)]
+/// Screen to open first. Set from the command line, e.g. `--page=settings --tab=keys`, or
+/// `--open=<video>` to start in the player.
+#[derive(Debug, Clone)]
 pub struct StartView {
     pub page: Page,
     pub tab: Tab,
+    pub open: Option<PathBuf>,
 }
 
 impl StartView {
@@ -52,8 +56,13 @@ impl StartView {
         let mut view = Self {
             page: Page::Library,
             tab: Tab::Sound,
+            open: None,
         };
         for arg in args {
+            if let Some(path) = arg.strip_prefix("--open=") {
+                view.open = Some(PathBuf::from(path));
+                continue;
+            }
             match arg.as_str() {
                 "--page=settings" => view.page = Page::Settings,
                 "--tab=recording" => view.tab = Tab::Recording,
@@ -80,7 +89,7 @@ pub fn run(paths: AppPaths, settings: Settings, start: StartView) -> iced::Resul
         ..window::Settings::default()
     };
     let app = iced::application(
-        move || App::boot(paths.clone(), settings.clone(), start),
+        move || App::boot(paths.clone(), settings.clone(), start.clone()),
         App::update,
         App::view,
     );
@@ -343,6 +352,9 @@ pub enum Message {
     Monitor(targets::MonitorChoice),
     PickWindow(capture_core::settings::WindowChoice),
     MicLevels,
+    Playback(playback::Msg),
+    /// Hover preview: start it after a short wait, then show its new pictures.
+    PreviewTick,
     ListenSelf,
     /// For controls that have nothing to change yet.
     Ignore,
@@ -412,6 +424,12 @@ pub struct App {
     mic_test: Option<(MicTestKey, audio::MicTest)>,
     mic_levels: audio::Levels,
     listen_self: bool,
+
+    /// The open clip player, over the whole window.
+    playback: Option<playback::Screen>,
+    /// The card preview playing under the mouse, and since when the mouse is there.
+    preview: Option<Preview>,
+    hover_since: Option<Instant>,
 }
 
 impl App {
@@ -419,7 +437,7 @@ impl App {
         let glow = [theme::MUTED, theme::SOFT];
         let seconds = settings.capture.buffer_seconds;
         let custom_length = !capture_core::settings::BUFFER_PRESETS.contains(&seconds);
-        let app = Self {
+        let mut app = Self {
             paths,
             dirty: false,
             saving: false,
@@ -466,13 +484,22 @@ impl App {
             mic_test: None,
             mic_levels: audio::Levels::default(),
             listen_self: false,
+            playback: None,
+            preview: None,
+            hover_since: None,
             settings,
         };
         let buffer_disk = app.refresh_buffer_disk();
+        let open = match start.open {
+            // Not in the library yet as far as the UI knows: no item id.
+            Some(path) => app.open_player_at(-1, path),
+            None => Task::none(),
+        };
         let boot = Task::batch([
             window::oldest().map(Message::WindowFound),
             Task::perform(background(media::probe_encoders), Message::Encoders),
             buffer_disk,
+            open,
         ]);
         (app, boot)
     }
@@ -481,7 +508,12 @@ impl App {
         // Frames and timers change no settings: the engine and hotkeys stay as they are.
         let quiet = matches!(
             message,
-            Message::Frame(_) | Message::Tick(_) | Message::MicLevels | Message::Hover(_)
+            Message::Frame(_)
+                | Message::Tick(_)
+                | Message::MicLevels
+                | Message::Hover(_)
+                | Message::PreviewTick
+                | Message::Playback(playback::Msg::Tick)
         );
         let task = self.handle(message);
         if quiet {
@@ -569,8 +601,16 @@ impl App {
             Message::CancelDelete => self.confirm = None,
             Message::ConfirmDelete(id) => {
                 self.confirm = None;
+                self.preview = None;
+                // The player holds the file open; it closes before the file moves to the bin.
+                let close = if self.playback.as_ref().is_some_and(|p| p.id == id) {
+                    self.close_player()
+                } else {
+                    Task::none()
+                };
                 self.send(Command::Trash(id));
                 self.set_hover(None, now);
+                return close;
             }
             Message::ToastAction => {
                 match self.toast.as_ref().and_then(|t| t.action.clone()) {
@@ -647,12 +687,15 @@ impl App {
                     self.set_hover(None, now);
                 }
                 Some(item) => {
-                    return Task::perform(open_file(item.path.clone()), |_| {
-                        Message::Frame(Instant::now())
-                    });
+                    let item = item.clone();
+                    self.confirm = None;
+                    self.set_hover(None, now);
+                    return self.open_player(&item);
                 }
                 None => {}
             },
+            Message::Playback(msg) => return self.playback_update(msg),
+            Message::PreviewTick => self.preview_tick(now),
             Message::ViewerBack => {
                 self.viewer = None;
                 self.confirm = None;
@@ -753,6 +796,12 @@ impl App {
                 let on = *field;
                 self.anims.set(AnimKey::Switch(toggle), on, now);
                 self.dirty = true;
+                if toggle == Toggle::PreviewSound
+                    && let Some(preview) = &self.preview
+                {
+                    let gain = if on { 1.0 } else { 0.0 };
+                    preview.player.set_gains(gain, gain);
+                }
             }
             Message::MicVolume(v) => self.change(|s| s.audio.mic_volume = v),
             Message::SystemVolume(v) => self.change(|s| s.audio.system_volume = v),
@@ -938,9 +987,13 @@ impl App {
             Page::Library => library::view(self),
             Page::Settings => settings::view(self),
         };
-        let body = row![sidebar::view(self), page]
-            .spacing(16)
-            .height(Length::Fill);
+        let body: Element<'_, Message> = match &self.playback {
+            Some(screen) => playback::view(self, screen),
+            None => row![sidebar::view(self), page]
+                .spacing(16)
+                .height(Length::Fill)
+                .into(),
+        };
         let framed = resize_frame(container(body).padding(10).into());
         let colors = self.glow_colors();
         let background = canvas::Canvas::new(ambient::Ambient {
@@ -959,6 +1012,11 @@ impl App {
         if let Some(c) = &self.cleanup {
             layers = layers.push(cleanup::view(self, c));
         }
+        if let Some(screen) = &self.playback
+            && let Some(which) = screen.modal
+        {
+            layers = layers.push(playback::modal(screen, which));
+        }
         let toast_t = self.anims.t(AnimKey::Toast, self.toast_on, self.now);
         if let Some(toast) = &self.toast
             && toast_t > 0.01
@@ -976,7 +1034,16 @@ impl App {
         if self.dirty {
             subs.push(time::every(Duration::from_millis(400)).map(|_| Message::FlushSettings));
         }
-        if self.listening.is_some() {
+        if let Some(screen) = &self.playback {
+            subs.push(iced::event::listen_with(playback::key_event));
+            let tick = if screen.is_animating() {
+                window::frames().map(|_| Message::Playback(playback::Msg::Tick))
+            } else {
+                time::every(Duration::from_millis(120))
+                    .map(|_| Message::Playback(playback::Msg::Tick))
+            };
+            subs.push(tick);
+        } else if self.listening.is_some() {
             subs.push(keyboard::listen().map(Message::Key));
         } else if self.drawer_open
             || self.confirm.is_some()
@@ -987,6 +1054,11 @@ impl App {
         }
         subs.push(Subscription::run(device_stream));
         subs.push(Subscription::run(recorder::bridge));
+        if self.preview.is_some() {
+            subs.push(window::frames().map(|_| Message::PreviewTick));
+        } else if self.hover_since.is_some() {
+            subs.push(time::every(Duration::from_millis(100)).map(|_| Message::PreviewTick));
+        }
         if self.mic_test.is_some() {
             subs.push(time::every(Duration::from_millis(50)).map(|_| Message::MicLevels));
         }
@@ -1236,6 +1308,10 @@ impl App {
         if self.hover == id {
             return;
         }
+        self.hover_since = id.map(|_| now);
+        if self.preview.as_ref().is_some_and(|p| Some(p.id) != id) {
+            self.preview = None;
+        }
         if let Some(old) = self.hover {
             self.anims.set(AnimKey::Card(old), false, now);
         }
@@ -1422,6 +1498,75 @@ fn resize_frame(content: Element<'_, Message>) -> Element<'_, Message> {
     .into()
 }
 
+/// A clip playing silently or with sound inside its library card.
+pub struct Preview {
+    id: ItemId,
+    player: player::Player,
+    frame: Option<(std::sync::Arc<player::VideoFrame>, u64)>,
+}
+
+/// How long the mouse rests on a card before its preview starts.
+const PREVIEW_DELAY: Duration = Duration::from_millis(400);
+/// Preview pictures are no wider than this.
+const PREVIEW_WIDTH: u32 = 640;
+
+impl App {
+    /// Starts the hovered card's preview after [`PREVIEW_DELAY`], or takes its new picture.
+    fn preview_tick(&mut self, now: Instant) {
+        if let Some(preview) = self.preview.as_mut() {
+            let (frame, seq) = preview.player.frame();
+            if let Some(frame) = frame
+                && preview.frame.as_ref().is_none_or(|(_, s)| *s != seq)
+            {
+                preview.frame = Some((frame, seq));
+            }
+            return;
+        }
+        let (Some(id), Some(since)) = (self.hover, self.hover_since) else {
+            return;
+        };
+        if now.saturating_duration_since(since) < PREVIEW_DELAY
+            || self.playback.is_some()
+            || self.page != Page::Library
+        {
+            return;
+        }
+        let Some(item) = feed::find(&self.items, id) else {
+            return;
+        };
+        if item.kind != ::library::Kind::Video {
+            return;
+        }
+        let gain = if self.settings.general.preview_sound {
+            1.0
+        } else {
+            0.0
+        };
+        self.preview = Some(Preview {
+            id,
+            player: player::Player::open(
+                item.path.clone(),
+                player::Options {
+                    max_width: PREVIEW_WIDTH,
+                    autoplay: true,
+                    repeat: true,
+                    game_gain: gain,
+                    mic_gain: gain,
+                },
+            ),
+            frame: None,
+        });
+    }
+
+    /// The preview picture for a card, if that card is playing.
+    fn preview_frame(&self, id: ItemId) -> Option<(std::sync::Arc<player::VideoFrame>, u64)> {
+        self.preview
+            .as_ref()
+            .filter(|p| p.id == id)
+            .and_then(|p| p.frame.clone())
+    }
+}
+
 /// What the running mic check was started with; a change starts it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MicTestKey {
@@ -1500,16 +1645,6 @@ async fn pick_folder(start: PathBuf) -> Option<PathBuf> {
 /// Explorer only understands backslashes; paths typed into config.toml may use `/`.
 pub fn shell_path(path: &std::path::Path) -> PathBuf {
     PathBuf::from(path.to_string_lossy().replace('/', "\\"))
-}
-
-/// Opens a file with its default program (the system video player for clips).
-async fn open_file(path: PathBuf) {
-    if let Err(err) = std::process::Command::new("explorer")
-        .arg(shell_path(&path))
-        .spawn()
-    {
-        tracing::error!(error = %err, "cannot open file");
-    }
 }
 
 async fn open_folder(dir: PathBuf) {
@@ -1601,5 +1736,63 @@ mod tests {
     fn lone_modifier_is_ignored() {
         let key = Key::Named(Named::Alt);
         assert_eq!(hotkey_text(&key, code(Code::AltLeft), Modifiers::ALT), None);
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn hovering_a_video_card_starts_and_stops_its_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        media::fixtures::write_clip(&clip, 2, 320, 180, 30, &[("Game", 440.0)]).unwrap();
+        let start = StartView {
+            page: Page::Library,
+            tab: Tab::Sound,
+            open: None,
+        };
+        let mut settings = Settings::default();
+        settings.general.preview_sound = false;
+        let (mut app, _) = App::boot(AppPaths::in_root(&dir.path().join("data")), settings, start);
+        app.items.push(::library::Item {
+            id: 7,
+            path: clip,
+            kind: ::library::Kind::Video,
+            title: "clip".into(),
+            description: String::new(),
+            tags: vec![],
+            favorite: false,
+            duration_ms: Some(2000),
+            width: 320,
+            height: 180,
+            size: 1,
+            modified_ms: 0,
+            created_ms: 0,
+            thumb: None,
+            glow: None,
+        });
+        let now = Instant::now();
+        app.set_hover(Some(7), now);
+        // Not yet: the mouse only just arrived.
+        app.preview_tick(now + Duration::from_millis(100));
+        assert!(app.preview.is_none());
+        app.preview_tick(now + PREVIEW_DELAY);
+        assert!(app.preview.is_some());
+        let begun = std::time::Instant::now();
+        while app.preview_frame(7).is_none() {
+            assert!(
+                begun.elapsed() < Duration::from_secs(10),
+                "no preview picture"
+            );
+            app.preview_tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let frame = app.preview_frame(7).unwrap().0;
+        assert!(frame.width <= PREVIEW_WIDTH);
+        assert!(app.preview_frame(8).is_none());
+        app.set_hover(None, Instant::now());
+        assert!(app.preview.is_none());
     }
 }

@@ -130,15 +130,19 @@ dependencies = [
  "capture-core",
  "chrono",
  "clipboard-win",
+ "editor",
  "iced",
  "library",
  "media",
  "platform",
+ "player",
  "replay",
  "rfd",
+ "tempfile",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "trash",
 ]
 
 [[package]]
@@ -1041,6 +1045,19 @@ dependencies = [
  "num-complex",
  "realfft",
  "rustfft",
+]
+
+[[package]]
+name = "editor"
+version = "0.1.0"
+dependencies = [
+ "encoder",
+ "ffmpeg-next",
+ "media",
+ "player",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -3385,6 +3402,18 @@ dependencies = [
  "tracing",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "player"
+version = "0.1.0"
+dependencies = [
+ "audio",
+ "ffmpeg-next",
+ "media",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

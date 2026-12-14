@@ -16,6 +16,9 @@ capture-core.workspace = true
 audio.workspace = true
 platform.workspace = true
 media.workspace = true
+editor.workspace = true
+player.workspace = true
+trash.workspace = true
 capture.workspace = true
 replay.workspace = true
 library.workspace = true
@@ -27,6 +30,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 rfd.workspace = true
+
+[dev-dependencies]
+media = { workspace = true, features = ["fixtures"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

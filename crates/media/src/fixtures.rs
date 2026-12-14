@@ -149,3 +149,131 @@ fn drain(
     }
     Ok(())
 }
+
+/// Luma of frame `i` in [`write_clip`] videos, so tests can tell frames apart.
+pub fn clip_luma(i: i64) -> u8 {
+    (16 + (i * 3) % 220) as u8
+}
+
+/// Writes an MP4 like the app's clips: MPEG-4 video (`fps`, a keyframe every second, frame `i`
+/// has luma [`clip_luma`]) and one 48 kHz stereo AAC track per `(title, tone in Hz)`.
+pub fn write_clip(
+    path: &Path,
+    seconds: u32,
+    width: u32,
+    height: u32,
+    fps: i32,
+    tracks: &[(&str, f32)],
+) -> Result<(), MediaError> {
+    use ffmpeg_next::format::Sample;
+    use ffmpeg_next::format::sample::Type;
+    use ffmpeg_next::{ChannelLayout, Dictionary};
+
+    crate::init()?;
+    let mut octx = format::output(path)?;
+    let vcodec = encoder::find(codec::Id::MPEG4).ok_or(ffmpeg_next::Error::EncoderNotFound)?;
+    let acodec = encoder::find(codec::Id::AAC).ok_or(ffmpeg_next::Error::EncoderNotFound)?;
+
+    let vtb = Rational(1, fps);
+    let mut venc = codec::context::Context::new_with_codec(vcodec)
+        .encoder()
+        .video()?;
+    venc.set_width(width);
+    venc.set_height(height);
+    venc.set_format(format::Pixel::YUV420P);
+    venc.set_time_base(vtb);
+    venc.set_frame_rate(Some(Rational(fps, 1)));
+    venc.set_gop(fps as u32);
+    venc.set_max_b_frames(0);
+    venc.set_bit_rate(2_000_000);
+    venc.set_flags(codec::Flags::GLOBAL_HEADER);
+    // Every frame has a new brightness; without this each one would become a keyframe.
+    let mut options = Dictionary::new();
+    options.set("sc_threshold", "1000000000");
+    let mut venc = venc.open_as_with(vcodec, options)?;
+    let mut vst = octx.add_stream(vcodec)?;
+    vst.set_parameters(&venc);
+    vst.set_time_base(vtb);
+
+    let atb = Rational(1, 48_000);
+    let mut aencs = Vec::new();
+    for (title, _) in tracks {
+        let mut enc = codec::context::Context::new_with_codec(acodec)
+            .encoder()
+            .audio()?;
+        enc.set_rate(48_000);
+        enc.set_channel_layout(ChannelLayout::STEREO);
+        enc.set_format(Sample::F32(Type::Planar));
+        enc.set_bit_rate(128_000);
+        enc.set_time_base(atb);
+        enc.set_flags(codec::Flags::GLOBAL_HEADER);
+        let enc = enc.open_as(acodec)?;
+        let mut st = octx.add_stream(acodec)?;
+        st.set_parameters(&enc);
+        st.set_time_base(atb);
+        let mut meta = Dictionary::new();
+        meta.set("handler_name", title);
+        meta.set("title", title);
+        st.set_metadata(meta);
+        aencs.push(enc);
+    }
+    octx.write_header()?;
+    let bases: Vec<Rational> = octx.streams().map(|s| s.time_base()).collect();
+
+    let frames = i64::from(seconds) * i64::from(fps);
+    let total_samples = i64::from(seconds) * 48_000;
+    let mut sample = 0i64;
+    let mut packet = Packet::empty();
+    for i in 0..=frames {
+        if i < frames {
+            let mut picture = frame::Video::new(format::Pixel::YUV420P, width, height);
+            fill_plane(&mut picture, 0, clip_luma(i));
+            fill_plane(&mut picture, 1, 128);
+            fill_plane(&mut picture, 2, 128);
+            picture.set_pts(Some(i));
+            venc.send_frame(&picture)?;
+        } else {
+            venc.send_eof()?;
+        }
+        while venc.receive_packet(&mut packet).is_ok() {
+            packet.set_stream(0);
+            packet.rescale_ts(vtb, bases[0]);
+            packet.write_interleaved(&mut octx)?;
+        }
+        // Audio up to the end of this video frame.
+        let until = ((i + 1) * 48_000 / i64::from(fps)).min(total_samples);
+        while sample + 1024 <= until || (i == frames && sample < total_samples) {
+            for (k, enc) in aencs.iter_mut().enumerate() {
+                let tone = tracks[k].1;
+                let mut block =
+                    frame::Audio::new(Sample::F32(Type::Planar), 1024, ChannelLayout::STEREO);
+                block.set_rate(48_000);
+                for ch in 0..2 {
+                    let plane = block.plane_mut::<f32>(ch);
+                    for (n, s) in plane.iter_mut().enumerate() {
+                        let t = (sample + n as i64) as f32 / 48_000.0;
+                        *s = (t * tone * std::f32::consts::TAU).sin() * 0.3;
+                    }
+                }
+                block.set_pts(Some(sample));
+                enc.send_frame(&block)?;
+                while enc.receive_packet(&mut packet).is_ok() {
+                    packet.set_stream(k + 1);
+                    packet.rescale_ts(atb, bases[k + 1]);
+                    packet.write_interleaved(&mut octx)?;
+                }
+            }
+            sample += 1024;
+        }
+    }
+    for (k, enc) in aencs.iter_mut().enumerate() {
+        enc.send_eof()?;
+        while enc.receive_packet(&mut packet).is_ok() {
+            packet.set_stream(k + 1);
+            packet.rescale_ts(atb, bases[k + 1]);
+            packet.write_interleaved(&mut octx)?;
+        }
+    }
+    octx.write_trailer()?;
+    Ok(())
+}

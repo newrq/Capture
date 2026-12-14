@@ -86,6 +86,9 @@ fn walk(dir: &Path, exclude: &[String], seen: &mut HashSet<String>, out: &mut Ve
             continue;
         };
         if file_type.is_dir() {
+            if is_hidden(&path) {
+                continue;
+            }
             walk(&path, exclude, seen, out);
             continue;
         }
@@ -113,7 +116,25 @@ pub(crate) fn in_roots(path: &Path, roots: &ScanRoots) -> bool {
         &[path_key(&roots.clips), path_key(&roots.screenshots)],
     );
     let excluded: Vec<String> = roots.exclude.iter().map(|p| path_key(p)).collect();
-    inside && !is_under_any(&key, &excluded)
+    inside && !is_under_any(&key, &excluded) && !in_hidden_folder(&key, roots)
+}
+
+/// Folders named like `.buffer` are app or system data (an old replay buffer, caches),
+/// never clips.
+fn is_hidden(dir: &Path) -> bool {
+    dir.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
+/// Whether the file with this path key lies in a hidden folder below a library root.
+fn in_hidden_folder(key: &str, roots: &ScanRoots) -> bool {
+    [&roots.clips, &roots.screenshots].iter().any(|root| {
+        let root = path_key(root);
+        key.strip_prefix(root.trim_end_matches('/'))
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rest| rest.rsplit_once('/'))
+            .is_some_and(|(dirs, _file)| dirs.split('/').any(|d| d.starts_with('.')))
+    })
 }
 
 fn is_under_any(key: &str, dirs: &[String]) -> bool {
@@ -308,6 +329,25 @@ mod tests {
             &[&clips.join(".buffer"), &clips.join("Discord")],
         ));
         assert_eq!(names(&found), ["keep.mp4"]);
+    }
+
+    #[test]
+    fn hidden_folders_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let clips = dir.path().join("clips");
+        // An old buffer folder that is no longer in the settings.
+        touch(&clips.join(".buffer/seg.mp4"), 3);
+        touch(&clips.join("keep.mp4"), 3);
+        let found = list_files(&roots(&clips, &clips.join("Screenshots"), &[]));
+        assert_eq!(names(&found), ["keep.mp4"]);
+    }
+
+    #[test]
+    fn files_in_hidden_folders_are_not_in_roots() {
+        let clips = Path::new("C:/c");
+        let r = roots(clips, &clips.join("Screenshots"), &[]);
+        assert!(!in_roots(&clips.join(".buffer/seg.mp4"), &r));
+        assert!(in_roots(&clips.join("sub/clip.mp4"), &r));
     }
 
     #[test]

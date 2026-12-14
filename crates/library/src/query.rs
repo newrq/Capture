@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use crate::{Item, Kind};
+use crate::{Item, ItemId, Kind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KindFilter {
@@ -82,6 +82,43 @@ pub fn tag_counts(items: &[Item]) -> Vec<(String, usize)> {
 /// Bytes taken by the items on disk.
 pub fn total_size(items: &[Item]) -> u64 {
     items.iter().map(|item| item.size).sum()
+}
+
+/// How full the storage limit is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Usage {
+    Ok,
+    /// 90% of the limit or more.
+    Near,
+    /// Over the limit.
+    Over,
+}
+
+pub fn usage_level(used: u64, limit: u64) -> Usage {
+    if used > limit {
+        Usage::Over
+    } else if used > 0 && used.saturating_mul(10) >= limit.saturating_mul(9) {
+        Usage::Near
+    } else {
+        Usage::Ok
+    }
+}
+
+/// Items to pre-select in the cleanup window: the oldest non-favorites, just enough to
+/// bring the total down to `limit`. Empty when the library already fits.
+pub fn cleanup_plan(items: &[Item], limit: u64) -> Vec<ItemId> {
+    let mut over = total_size(items).saturating_sub(limit);
+    let mut candidates: Vec<&Item> = items.iter().filter(|i| !i.favorite).collect();
+    candidates.sort_by_key(|i| (i.created_ms, i.id));
+    let mut plan = Vec::new();
+    for item in candidates {
+        if over == 0 {
+            break;
+        }
+        plan.push(item.id);
+        over = over.saturating_sub(item.size);
+    }
+    plan
 }
 
 #[cfg(test)]
@@ -221,5 +258,45 @@ mod tests {
     #[test]
     fn total_size_sums_items() {
         assert_eq!(total_size(&sample()), 150);
+    }
+
+    #[test]
+    fn nothing_to_clean_under_limit() {
+        assert!(cleanup_plan(&sample(), 150).is_empty());
+    }
+
+    #[test]
+    fn oldest_first_until_fits() {
+        assert_eq!(cleanup_plan(&sample(), 120), [1, 2]);
+    }
+
+    #[test]
+    fn favorites_are_skipped() {
+        assert_eq!(cleanup_plan(&sample(), 100), [1, 2, 4]);
+    }
+
+    #[test]
+    fn plan_goes_by_age_not_list_order() {
+        let mut items = sample();
+        items.reverse();
+        assert_eq!(cleanup_plan(&items, 120), [1, 2]);
+    }
+
+    #[test]
+    fn all_favorites_gives_empty() {
+        let mut items = sample();
+        for item in &mut items {
+            item.favorite = true;
+        }
+        assert!(cleanup_plan(&items, 0).is_empty());
+    }
+
+    #[test]
+    fn usage_levels() {
+        assert_eq!(usage_level(80, 100), Usage::Ok);
+        assert_eq!(usage_level(90, 100), Usage::Near);
+        assert_eq!(usage_level(100, 100), Usage::Near);
+        assert_eq!(usage_level(101, 100), Usage::Over);
+        assert_eq!(usage_level(0, 0), Usage::Ok);
     }
 }

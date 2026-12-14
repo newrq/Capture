@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/core", "crates/library", "crates/media"]
+members = [
+    "crates/app",
+    "crates/audio",
+    "crates/core",
+    "crates/library",
+    "crates/media",
+    "crates/platform",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +20,10 @@ license = "GPL-3.0-only"
 capture-core = { path = "crates/core" }
 library = { path = "crates/library" }
 media = { path = "crates/media" }
+audio = { path = "crates/audio" }
+platform = { path = "crates/platform" }
+windows = "0.62"
+windows-core = "0.62"
 ffmpeg-next = "9.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 notify = "9"

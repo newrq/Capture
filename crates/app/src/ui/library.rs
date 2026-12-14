@@ -558,7 +558,7 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
         .into()
 }
 
-fn local_time(ms: i64) -> chrono::DateTime<chrono::Local> {
+pub fn local_time(ms: i64) -> chrono::DateTime<chrono::Local> {
     chrono::DateTime::from_timestamp_millis(ms)
         .unwrap_or_default()
         .with_timezone(&chrono::Local)

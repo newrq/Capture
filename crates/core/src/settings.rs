@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::hotkey::Combo;
 use crate::paths::default_media_root;
 
 /// Shortest and longest replay buffer, in seconds.
@@ -49,7 +50,7 @@ pub struct Settings {
 #[serde(default)]
 pub struct AudioSettings {
     pub mic_enabled: bool,
-    /// Device name; `None` means the Windows default device.
+    /// Audio endpoint ID (`mic_device` and `system_device`); `None` follows the Windows default.
     pub mic_device: Option<String>,
     pub mic_volume: u8,
     pub system_device: Option<String>,
@@ -220,6 +221,60 @@ impl Default for HotkeySettings {
     }
 }
 
+/// An action that has a hotkey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Hotkey {
+    SaveClip,
+    Record,
+    Screenshot,
+}
+
+impl Hotkey {
+    pub const ALL: [Self; 3] = [Self::SaveClip, Self::Record, Self::Screenshot];
+}
+
+impl HotkeySettings {
+    pub fn get(&self, key: Hotkey) -> &str {
+        match key {
+            Hotkey::SaveClip => &self.save_clip,
+            Hotkey::Record => &self.toggle_recording,
+            Hotkey::Screenshot => &self.screenshot,
+        }
+    }
+
+    pub fn set(&mut self, key: Hotkey, combo: String) {
+        *self.field(key) = combo;
+    }
+
+    fn field(&mut self, key: Hotkey) -> &mut String {
+        match key {
+            Hotkey::SaveClip => &mut self.save_clip,
+            Hotkey::Record => &mut self.toggle_recording,
+            Hotkey::Screenshot => &mut self.screenshot,
+        }
+    }
+
+    /// Another action that already uses `combo` (same keys, any spelling).
+    pub fn find(&self, combo: &str, except: Hotkey) -> Option<Hotkey> {
+        let wanted = canonical(combo);
+        Hotkey::ALL
+            .into_iter()
+            .find(|&key| key != except && canonical(self.get(key)) == wanted)
+    }
+
+    /// Exchanges the combos of two actions.
+    pub fn swap(&mut self, a: Hotkey, b: Hotkey) {
+        let first = self.get(a).to_owned();
+        let second = std::mem::replace(self.field(b), first);
+        self.set(a, second);
+    }
+}
+
+/// One spelling for a combo, so "alt+f1" and "Alt+F1" match.
+fn canonical(combo: &str) -> String {
+    Combo::parse(combo).map_or_else(|| combo.to_ascii_lowercase(), |c| c.to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralSettings {
@@ -367,5 +422,26 @@ mod tests {
         assert_eq!(capture.buffer_size_mb(), 300);
         capture.quality = Quality::Medium;
         assert_eq!(capture.buffer_size_mb(), 150);
+    }
+
+    #[test]
+    fn find_spots_the_same_combo_in_another_action() {
+        let keys = HotkeySettings::default();
+        assert_eq!(
+            keys.find("alt+f1", Hotkey::SaveClip),
+            Some(Hotkey::Screenshot)
+        );
+        assert_eq!(keys.find("Alt+F10", Hotkey::SaveClip), None);
+        assert_eq!(keys.find("Ctrl+F12", Hotkey::Record), None);
+    }
+
+    #[test]
+    fn swap_exchanges_combos() {
+        let mut keys = HotkeySettings::default();
+        keys.swap(Hotkey::SaveClip, Hotkey::Screenshot);
+        assert_eq!(keys.get(Hotkey::SaveClip), "Alt+F1");
+        assert_eq!(keys.get(Hotkey::Screenshot), "Alt+F10");
+        keys.set(Hotkey::Record, "Ctrl+R".into());
+        assert_eq!(keys.toggle_recording, "Ctrl+R");
     }
 }

@@ -522,6 +522,15 @@ pub fn confirm_scrim(_: &Theme) -> container::Style {
     }
 }
 
+/// Square tick box in the cleanup list.
+pub fn check_box(on: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: on.then(|| WHITE.into()),
+        border: line(if on { WHITE } else { white(0.3) }, 7.0),
+        ..container::Style::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

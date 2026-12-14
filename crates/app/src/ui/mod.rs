@@ -2,9 +2,12 @@
 
 mod ambient;
 mod anim;
+mod cleanup;
+mod devices;
 mod drawer;
 mod feed;
 mod icons;
+mod keys;
 mod library;
 mod settings;
 mod sidebar;
@@ -14,9 +17,11 @@ mod toast;
 mod viewer;
 mod widgets;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub use capture_core::settings::Hotkey;
 use capture_core::settings::{CaptureSource, Codec, Container, ImageFormat, Quality};
 use capture_core::{AppPaths, Settings};
 use iced::keyboard::{self, Key, key::Named};
@@ -201,25 +206,6 @@ impl Folder {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Hotkey {
-    SaveClip,
-    Record,
-    Screenshot,
-}
-
-impl Hotkey {
-    pub const ALL: [Self; 3] = [Self::SaveClip, Self::Record, Self::Screenshot];
-
-    fn field(self, s: &mut Settings) -> &mut String {
-        match self {
-            Self::SaveClip => &mut s.hotkeys.save_clip,
-            Self::Record => &mut s.hotkeys.toggle_recording,
-            Self::Screenshot => &mut s.hotkeys.screenshot,
-        }
-    }
-}
-
 /// Keys of the running UI transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnimKey {
@@ -262,7 +248,6 @@ pub enum Message {
     AskDelete(ItemId),
     CancelDelete,
     ConfirmDelete(ItemId),
-    Undo,
     Tick(Instant),
     /// Esc, even when a text field used it to drop focus.
     Escape,
@@ -304,9 +289,21 @@ pub enum Message {
     ShotFormat(ImageFormat),
     PickFolder(Folder),
     FolderPicked(Folder, Option<PathBuf>),
+    FolderChecked(Folder, PathBuf, Result<(), String>),
+    BufferDisk(Option<platform::DiskInfo>),
+    Devices(audio::Devices),
+    MicDevice(devices::Choice),
+    OutputDevice(devices::Choice),
+    Encoders(Option<media::EncoderSupport>),
     ListenHotkey(Hotkey),
     Key(keyboard::Event),
+    SwapHotkeys(Hotkey, Hotkey),
     ResetHotkeys,
+    OpenCleanup,
+    CleanupToggle(ItemId),
+    CleanupConfirm,
+    CleanupCancel,
+    ToastAction,
     FlushSettings,
     SettingsSaved(Result<(), String>),
     /// For controls that have nothing to change yet (device lists before phase 4).
@@ -345,6 +342,18 @@ pub struct App {
     custom_length: bool,
     custom_minutes: String,
     listening: Option<Hotkey>,
+    /// Problems shown under hotkey rows: a refused new combo or a broken current one.
+    key_issues: HashMap<Hotkey, keys::Issue>,
+    /// Connected audio devices; `None` until the watcher reports.
+    devices: Option<audio::Devices>,
+    /// Encoders that work here; `None` while the probe runs.
+    encoders: Option<media::EncoderSupport>,
+    codec_tip: String,
+    buffer_disk: Option<platform::DiskInfo>,
+    cleanup: Option<cleanup::Cleanup>,
+    batch: Option<cleanup::Batch>,
+    /// The "over the limit" toast shows once per launch.
+    limit_warned: bool,
 
     /// Card that shows "move to the recycle bin?".
     confirm: Option<ItemId>,
@@ -387,6 +396,14 @@ impl App {
             custom_length,
             custom_minutes: (seconds / 60).max(1).to_string(),
             listening: None,
+            key_issues: HashMap::new(),
+            devices: None,
+            encoders: None,
+            codec_tip: strings::CODEC_TIP.to_owned(),
+            buffer_disk: None,
+            cleanup: None,
+            batch: None,
+            limit_warned: false,
             confirm: None,
             toast: None,
             toast_on: false,
@@ -395,7 +412,13 @@ impl App {
             viewer: None,
             settings,
         };
-        (app, window::oldest().map(Message::WindowFound))
+        let buffer_disk = app.refresh_buffer_disk();
+        let boot = Task::batch([
+            window::oldest().map(Message::WindowFound),
+            Task::perform(background(media::probe_encoders), Message::Encoders),
+            buffer_disk,
+        ]);
+        (app, boot)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -480,9 +503,15 @@ impl App {
                 self.send(Command::Trash(id));
                 self.set_hover(None, now);
             }
-            Message::Undo => {
-                if let Some(id) = self.toast.as_ref().and_then(|t| t.undo) {
-                    self.send(Command::Restore(id));
+            Message::ToastAction => {
+                match self.toast.as_ref().and_then(|t| t.action.clone()) {
+                    Some(toast::Action::Undo(ids)) => {
+                        for id in ids {
+                            self.send(Command::Restore(id));
+                        }
+                    }
+                    Some(toast::Action::Cleanup) => self.open_cleanup(now),
+                    None => {}
                 }
                 self.hide_toast(now);
             }
@@ -590,13 +619,27 @@ impl App {
                     ::library::Event::RestoreFailed(..) => {
                         self.show_toast(strings::RESTORE_FAILED.to_owned(), None, now);
                     }
-                    ::library::Event::TrashFailed(..) => {
-                        self.show_toast(strings::TRASH_FAILED.to_owned(), None, now);
+                    ::library::Event::TrashFailed(id, _) => {
+                        let ours = self.batch.as_mut().is_some_and(|b| b.failed(*id));
+                        if ours {
+                            self.finish_batch(now);
+                        } else {
+                            self.show_toast(strings::TRASH_FAILED.to_owned(), None, now);
+                        }
                     }
                     _ => {}
                 }
-                if let Some(item) = feed::apply(&mut self.items, &event) {
-                    self.show_toast(strings::trashed(&item.title), Some(item.id), now);
+                let trashed = feed::apply(&mut self.items, &event);
+                if matches!(event, ::library::Event::Snapshot(_)) {
+                    self.warn_about_limit(now);
+                }
+                if let Some(item) = trashed {
+                    if self.batch.as_mut().is_some_and(|b| b.trashed(&item)) {
+                        self.finish_batch(now);
+                    } else {
+                        let undo = Some(toast::Action::Undo(vec![item.id]));
+                        self.show_toast(strings::trashed(&item.title), undo, now);
+                    }
                 }
                 if self
                     .viewer
@@ -622,6 +665,15 @@ impl App {
                 self.anims.set(AnimKey::Tab(tab), true, now);
                 self.tab = tab;
                 self.listening = None;
+                match tab {
+                    Tab::Keys => {
+                        self.key_issues =
+                            keys::audit(&self.settings.hotkeys, keys::taken_by_others);
+                    }
+                    // Free space changes while the app runs.
+                    Tab::Recording | Tab::Storage => return self.refresh_buffer_disk(),
+                    Tab::Sound | Tab::General => {}
+                }
             }
             Message::Toggle(toggle) => {
                 let field = toggle.field(&mut self.settings);
@@ -661,10 +713,63 @@ impl App {
                 });
             }
             Message::FolderPicked(folder, Some(path)) => {
-                self.change(|s| *folder.field(s) = path);
-                self.send(Command::SetRoots(feed::roots(&self.settings)));
+                let probe = path.clone();
+                return Task::perform(
+                    background(move || {
+                        capture_core::paths::check_writable(&probe).map_err(|e| e.to_string())
+                    }),
+                    move |result| {
+                        let result = result.unwrap_or_else(|| Err("check did not run".into()));
+                        Message::FolderChecked(folder, path.clone(), result)
+                    },
+                );
             }
             Message::FolderPicked(_, None) | Message::Ignore => {}
+            Message::FolderChecked(folder, path, Ok(())) => {
+                self.change(|s| *folder.field(s) = path);
+                self.send(Command::SetRoots(feed::roots(&self.settings)));
+                if folder == Folder::Buffer {
+                    self.buffer_disk = None;
+                    return self.refresh_buffer_disk();
+                }
+            }
+            Message::FolderChecked(_, path, Err(err)) => {
+                tracing::warn!(error = %err, path = %path.display(), "folder is not writable");
+                self.show_toast(strings::FOLDER_NOT_WRITABLE.to_owned(), None, now);
+            }
+            Message::BufferDisk(info) => self.buffer_disk = info,
+            Message::Devices(list) => self.devices = Some(list),
+            Message::MicDevice(choice) => self.change(|s| s.audio.mic_device = choice.id),
+            Message::OutputDevice(choice) => self.change(|s| s.audio.system_device = choice.id),
+            Message::Encoders(support) => {
+                let support = support.unwrap_or_default();
+                self.codec_tip = settings::codec_tip(&support);
+                self.encoders = Some(support);
+            }
+            Message::SwapHotkeys(target, other) => {
+                self.change(|s| s.hotkeys.swap(target, other));
+                self.key_issues = keys::audit(&self.settings.hotkeys, keys::taken_by_others);
+            }
+            Message::OpenCleanup => self.open_cleanup(now),
+            Message::CleanupToggle(id) => {
+                if let Some(c) = &mut self.cleanup {
+                    c.toggle(id);
+                }
+            }
+            Message::CleanupCancel => {
+                tracing::debug!("cleanup window closed");
+                self.cleanup = None;
+            }
+            Message::CleanupConfirm => {
+                if let Some(c) = self.cleanup.take() {
+                    let ids: Vec<ItemId> = c.chosen(&self.items).iter().map(|i| i.id).collect();
+                    for &id in &ids {
+                        self.send(Command::Trash(id));
+                    }
+                    self.batch = Some(cleanup::Batch::new(ids));
+                    self.set_hover(None, now);
+                }
+            }
             Message::ListenHotkey(key) => {
                 let next = (self.listening != Some(key)).then_some(key);
                 if let Some(old) = self.listening {
@@ -677,7 +782,9 @@ impl App {
             }
             Message::Key(event) => self.capture_hotkey(event, now),
             Message::Escape => {
-                if self.drawer_open {
+                if self.cleanup.is_some() {
+                    self.cleanup = None;
+                } else if self.drawer_open {
                     self.close_drawer(now);
                 } else if self.confirm.is_some() {
                     self.confirm = None;
@@ -690,6 +797,7 @@ impl App {
                     self.anims.set(AnimKey::Hotkey(old), false, now);
                 }
                 self.change(|s| s.hotkeys = Default::default());
+                self.key_issues = keys::audit(&self.settings.hotkeys, keys::taken_by_others);
             }
             Message::FlushSettings => {
                 if self.dirty && !self.saving {
@@ -734,6 +842,9 @@ impl App {
         {
             layers = layers.push(drawer::overlay(self, draft, drawer_t));
         }
+        if let Some(c) = &self.cleanup {
+            layers = layers.push(cleanup::view(self, c));
+        }
         let toast_t = self.anims.t(AnimKey::Toast, self.toast_on, self.now);
         if let Some(toast) = &self.toast
             && toast_t > 0.01
@@ -753,9 +864,14 @@ impl App {
         }
         if self.listening.is_some() {
             subs.push(keyboard::listen().map(Message::Key));
-        } else if self.drawer_open || self.confirm.is_some() || self.viewer.is_some() {
+        } else if self.drawer_open
+            || self.confirm.is_some()
+            || self.viewer.is_some()
+            || self.cleanup.is_some()
+        {
             subs.push(iced::event::listen_with(escape_key));
         }
+        subs.push(Subscription::run(device_stream));
         if self.toast_on {
             subs.push(time::every(Duration::from_millis(250)).map(Message::Tick));
         }
@@ -773,10 +889,55 @@ impl App {
         self.window.map_or_else(Task::none, f)
     }
 
-    fn show_toast(&mut self, text: String, undo: Option<ItemId>, now: Instant) {
-        self.toast = Some(toast::Toast::new(text, undo, now));
+    fn show_toast(&mut self, text: String, action: Option<toast::Action>, now: Instant) {
+        self.toast = Some(toast::Toast::new(text, action, now));
         self.toast_on = true;
         self.anims.set(AnimKey::Toast, true, now);
+    }
+
+    /// Reads free space and drive type of the buffer folder in the background.
+    fn refresh_buffer_disk(&self) -> Task<Message> {
+        let dir = self.settings.storage.buffer_dir.clone();
+        Task::perform(background(move || platform::disk_info(&dir)), |info| {
+            Message::BufferDisk(info.flatten())
+        })
+    }
+
+    fn limit_bytes(&self) -> u64 {
+        cleanup::limit_bytes(self.settings.storage.limit_gb)
+    }
+
+    fn open_cleanup(&mut self, now: Instant) {
+        self.listening = None;
+        let window = cleanup::Cleanup::new(&self.items, self.limit_bytes());
+        tracing::debug!(preselected = window.selected.len(), "cleanup window opened");
+        self.cleanup = Some(window);
+        self.confirm = None;
+        self.set_hover(None, now);
+    }
+
+    /// Shows the "over the limit" toast once per launch.
+    fn warn_about_limit(&mut self, now: Instant) {
+        let storage = &self.settings.storage;
+        let used = ::library::query::total_size(&self.items);
+        let over = ::library::query::usage_level(used, self.limit_bytes())
+            == ::library::query::Usage::Over;
+        if storage.limit_enabled && over && !self.limit_warned {
+            self.limit_warned = true;
+            let text = strings::LIMIT_OVER.trim_end_matches('.').to_owned();
+            self.show_toast(text, Some(toast::Action::Cleanup), now);
+        }
+    }
+
+    fn finish_batch(&mut self, now: Instant) {
+        if let Some(batch) = self.batch.take_if(|b| b.finished()) {
+            if batch.done.is_empty() {
+                self.show_toast(strings::TRASH_FAILED.to_owned(), None, now);
+            } else {
+                let text = strings::cleaned(batch.done.len(), batch.freed);
+                self.show_toast(text, Some(toast::Action::Undo(batch.done)), now);
+            }
+        }
     }
 
     fn hide_toast(&mut self, now: Instant) {
@@ -851,7 +1012,13 @@ impl App {
 
     fn capture_hotkey(&mut self, event: keyboard::Event, now: Instant) {
         let Some(target) = self.listening else { return };
-        let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        let keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        } = event
+        else {
             return;
         };
         if key == Key::Named(Named::Escape) {
@@ -859,10 +1026,26 @@ impl App {
             self.anims.set(AnimKey::Hotkey(target), false, now);
             return;
         }
-        if let Some(combo) = hotkey_text(&key, modifiers) {
+        if let Some(combo) = hotkey_text(&key, physical_key, modifiers) {
             self.listening = None;
             self.anims.set(AnimKey::Hotkey(target), false, now);
-            self.change(|s| *target.field(s) = combo);
+            let unchanged = self
+                .settings
+                .hotkeys
+                .get(target)
+                .eq_ignore_ascii_case(&combo);
+            // Our own current combo is fine even if a probe would call it taken.
+            let taken = |c: &capture_core::hotkey::Combo| !unchanged && keys::taken_by_others(c);
+            match keys::check(&self.settings.hotkeys, target, &combo, taken) {
+                Some(issue) => {
+                    self.key_issues.insert(target, issue);
+                }
+                None => {
+                    self.change(|s| s.hotkeys.set(target, combo));
+                    // Re-check every row: fixing one can clear a duplicate shown on another.
+                    self.key_issues = keys::audit(&self.settings.hotkeys, keys::taken_by_others);
+                }
+            }
         }
     }
 
@@ -877,12 +1060,7 @@ impl App {
     }
 
     fn hotkey(&self, key: Hotkey) -> &str {
-        let keys = &self.settings.hotkeys;
-        match key {
-            Hotkey::SaveClip => &keys.save_clip,
-            Hotkey::Record => &keys.toggle_recording,
-            Hotkey::Screenshot => &keys.screenshot,
-        }
+        self.settings.hotkeys.get(key)
     }
 
     fn folder(&self, folder: Folder) -> &std::path::Path {
@@ -907,13 +1085,21 @@ fn escape_key(event: iced::Event, _: iced::event::Status, _: window::Id) -> Opti
 }
 
 /// Text like "Ctrl+Shift+F10" for a key press, or `None` for a lone modifier.
-fn hotkey_text(key: &Key, modifiers: keyboard::Modifiers) -> Option<String> {
+/// Letters come from the physical key, so a Russian layout still gives "Alt+S".
+fn hotkey_text(
+    key: &Key,
+    physical: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> Option<String> {
     let name = match key {
         Key::Named(Named::Control | Named::Alt | Named::Shift | Named::Super | Named::Meta) => {
             return None;
         }
         Key::Named(named) => format!("{named:?}"),
-        Key::Character(c) => c.to_uppercase(),
+        Key::Character(c) => match key.to_latin(physical) {
+            Some(latin) => latin.to_uppercase().collect(),
+            None => c.to_uppercase(),
+        },
         Key::Unidentified => return None,
     };
     let mut parts = Vec::new();
@@ -985,13 +1171,56 @@ fn resize_frame(content: Element<'_, Message>) -> Element<'_, Message> {
     .into()
 }
 
+/// Runs blocking work (FFmpeg, disks, COM) on its own thread so the UI never waits.
+/// `None` when the thread could not start.
+async fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("ui-background".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        });
+    if let Err(err) = spawned {
+        tracing::error!(error = %err, "cannot start a background thread");
+        return None;
+    }
+    rx.await.ok()
+}
+
+/// Audio device lists from the watcher thread, now and after every plug or unplug.
+fn device_stream() -> impl iced::futures::Stream<Item = Message> {
+    use iced::futures::{SinkExt, StreamExt};
+    iced::stream::channel(8, async move |mut output| {
+        let (tx, mut rx) = iced::futures::channel::mpsc::unbounded();
+        if let Err(err) = audio::watch(move |devices| tx.unbounded_send(devices).is_ok()) {
+            tracing::error!(error = %err, "cannot watch audio devices");
+            return;
+        }
+        while let Some(devices) = rx.next().await {
+            if output.send(Message::Devices(devices)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 async fn save_settings(settings: Settings, path: PathBuf) -> Result<(), String> {
     settings.save(&path).map_err(|err| format!("{err:#}"))
 }
 
+/// Folder the picker opens in: the current folder, or its nearest existing parent.
+/// The Windows dialog falls back to "Documents" for a missing folder or a `/` path.
+fn picker_start(current: &std::path::Path) -> PathBuf {
+    let native = shell_path(current);
+    native
+        .ancestors()
+        .find(|p| p.is_dir())
+        .map_or(native.clone(), std::path::Path::to_path_buf)
+}
+
 async fn pick_folder(start: PathBuf) -> Option<PathBuf> {
     rfd::AsyncFileDialog::new()
-        .set_directory(start)
+        .set_directory(picker_start(&start))
         .pick_folder()
         .await
         .map(|handle| handle.path().to_path_buf())
@@ -1028,6 +1257,7 @@ async fn open_folder(dir: PathBuf) {
 mod tests {
     use super::*;
     use iced::keyboard::Modifiers;
+    use iced::keyboard::key::{Code, Physical};
 
     #[test]
     fn shell_path_uses_backslashes() {
@@ -1039,20 +1269,46 @@ mod tests {
         );
     }
 
+    fn code(code: Code) -> Physical {
+        Physical::Code(code)
+    }
+
     #[test]
     fn hotkey_text_joins_modifiers() {
         let key = Key::Named(Named::F10);
         assert_eq!(
-            hotkey_text(&key, Modifiers::ALT).as_deref(),
+            hotkey_text(&key, code(Code::F10), Modifiers::ALT).as_deref(),
             Some("Alt+F10")
         );
         let key = Key::Character("s".into());
         let mods = Modifiers::CTRL | Modifiers::SHIFT;
-        assert_eq!(hotkey_text(&key, mods).as_deref(), Some("Ctrl+Shift+S"));
+        assert_eq!(
+            hotkey_text(&key, code(Code::KeyS), mods).as_deref(),
+            Some("Ctrl+Shift+S")
+        );
+    }
+
+    #[test]
+    fn picker_starts_in_nearest_existing_folder() {
+        let dir = std::env::temp_dir();
+        let missing = PathBuf::from(dir.to_string_lossy().replace('\\', "/"))
+            .join("capture-no-such-folder")
+            .join(".buffer");
+        assert_eq!(picker_start(&missing), shell_path(&dir));
+    }
+
+    #[test]
+    fn russian_layout_gives_latin_letters() {
+        let key = Key::Character("ы".into());
+        assert_eq!(
+            hotkey_text(&key, code(Code::KeyS), Modifiers::ALT).as_deref(),
+            Some("Alt+S")
+        );
     }
 
     #[test]
     fn lone_modifier_is_ignored() {
-        assert_eq!(hotkey_text(&Key::Named(Named::Alt), Modifiers::ALT), None);
+        let key = Key::Named(Named::Alt);
+        assert_eq!(hotkey_text(&key, code(Code::AltLeft), Modifiers::ALT), None);
     }
 }

@@ -6,7 +6,7 @@ use iced::{Alignment, Element, Length, Padding};
 
 use super::icons::{self, icon};
 use super::theme::{self, DIM, INK, MUTED, SOFT, mix};
-use super::widgets::{bar, caption, divider};
+use super::widgets::{bar, caption, divider, warning};
 use super::{AnimKey, App, Message, Page, strings};
 
 const WIDTH: f32 = 248.0;
@@ -202,13 +202,21 @@ fn disk_card(app: &App) -> Element<'_, Message> {
     .height(40)
     .style(theme::outline)
     .on_press(Message::OpenClipsFolder);
+    let level = library::query::usage_level(used, super::cleanup::limit_bytes(limit));
+    let note = match level {
+        _ if !app.settings.storage.limit_enabled => None,
+        library::query::Usage::Near => Some(strings::LIMIT_NEAR),
+        library::query::Usage::Over => Some(strings::LIMIT_OVER),
+        library::query::Usage::Ok => None,
+    };
     container(
         column![
             text(strings::DISK_TITLE).font(theme::font(Weight::Medium)),
             caption(strings::disk_usage(used, limit)),
             bar(ratio.max(0.02), 4.0, SOFT),
-            open,
         ]
+        .push(note.map(warning))
+        .push(open)
         .spacing(10),
     )
     .padding(16)

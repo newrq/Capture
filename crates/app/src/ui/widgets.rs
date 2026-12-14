@@ -21,6 +21,20 @@ pub fn switch<'a, M: Clone + 'a>(t: f32, on_toggle: M) -> Element<'a, M> {
         .into()
 }
 
+/// A short warning line with a "!" mark, in the monochrome palette.
+pub fn warning<'a, M: 'a>(message: impl text::IntoFragment<'a>) -> Element<'a, M> {
+    let mark = container(text("!").size(11).font(theme::font(Weight::Semibold)))
+        .width(18)
+        .height(18)
+        .center_x(18)
+        .center_y(18)
+        .style(theme::help_icon);
+    row![mark, text(message).size(12).color(SOFT)]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+}
+
 /// "?" mark that shows a short explanation on hover.
 pub fn help<'a, M: 'a>(tip: &'a str) -> Element<'a, M> {
     let mark = container(text("?").size(12).font(theme::font(Weight::Semibold)))

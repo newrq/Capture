@@ -11,12 +11,66 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Padding};
 
+use library::query::{Usage, total_size, usage_level};
+use media::{EncoderSupport, VideoCodec};
+
+use super::devices::{self, Choice};
+use super::keys::Issue;
 use super::library::window_bar;
 use super::theme::{self, DIM, MUTED, SOFT};
 use super::widgets::{
-    bar, caption, choices, divider, h2, help, label_value, meter, section, switch_row,
+    bar, caption, choices, divider, h2, help, label_value, meter, section, switch_row, warning,
 };
 use super::{AnimKey, App, Folder, Hotkey, Message, Tab, Toggle, strings};
+
+/// Room left on the buffer drive besides the buffer itself, in bytes.
+const BUFFER_SPARE: u64 = 1024 * 1024 * 1024;
+
+fn video_codec(codec: Codec) -> VideoCodec {
+    match codec {
+        Codec::H264 => VideoCodec::H264,
+        Codec::Hevc => VideoCodec::Hevc,
+        Codec::Av1 => VideoCodec::Av1,
+    }
+}
+
+fn codec_name(codec: VideoCodec) -> &'static str {
+    match codec {
+        VideoCodec::H264 => "H.264",
+        VideoCodec::Hevc => "HEVC",
+        VideoCodec::Av1 => "AV1",
+    }
+}
+
+/// Codec help text for the encoders this machine has.
+pub fn codec_tip(support: &EncoderSupport) -> String {
+    let unavailable: Vec<&str> = VideoCodec::ALL
+        .into_iter()
+        .filter(|&c| support.get(c).is_none())
+        .map(codec_name)
+        .collect();
+    let software = support.h264.is_some_and(|name| name.starts_with("lib"));
+    strings::codec_tip(&unavailable, software)
+}
+
+/// Warnings about the buffer folder: a spinning drive or too little free space.
+fn buffer_warnings<'a>(app: &App) -> Vec<Element<'a, Message>> {
+    let Some(disk) = app
+        .buffer_disk
+        .filter(|_| app.settings.capture.buffer_enabled)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if disk.hdd {
+        out.push(warning(strings::BUFFER_ON_HDD));
+    }
+    let need = u64::from(app.settings.capture.buffer_size_mb()) * 1_000_000 + BUFFER_SPARE;
+    if disk.free < need {
+        out.push(warning(strings::buffer_low_space(disk.free)));
+    }
+    out
+}
 
 /// Width at which two sections fit side by side.
 const TWO_COLUMNS: f32 = 2.0 * 380.0 + 16.0;
@@ -102,17 +156,31 @@ fn field<'a>(label: &'a str, input: impl Into<Element<'a, Message>>) -> Element<
         .into()
 }
 
-fn device_list<'a>() -> Element<'a, Message> {
-    pick_list(
-        [strings::DEFAULT_DEVICE],
-        Some(strings::DEFAULT_DEVICE),
-        |_| Message::Ignore,
-    )
-    .width(Length::Fill)
-    .padding([12, 14])
-    .style(theme::select)
-    .menu_style(theme::menu)
-    .into()
+/// Device pick list; under it a warning when the saved device is unplugged.
+fn device_list<'a>(
+    app: &App,
+    input: bool,
+    on_select: fn(Choice) -> Message,
+) -> Element<'a, Message> {
+    let audio = &app.settings.audio;
+    let saved = if input {
+        audio.mic_device.as_deref()
+    } else {
+        audio.system_device.as_deref()
+    };
+    let options = devices::options(app.devices.as_ref(), input, saved);
+    let list = pick_list(options.list, Some(options.selected), on_select)
+        .width(Length::Fill)
+        .padding([12, 14])
+        .style(theme::select)
+        .menu_style(theme::menu);
+    if options.missing {
+        column![list, warning(strings::DEVICE_MISSING_HINT)]
+            .spacing(8)
+            .into()
+    } else {
+        list.into()
+    }
 }
 
 fn volume<'a>(value: u8, on_change: fn(u8) -> Message) -> Element<'a, Message> {
@@ -137,7 +205,7 @@ fn sound(app: &App, wide: bool) -> Element<'_, Message> {
                 app.switch_t(Toggle::Mic),
                 Message::Toggle(Toggle::Mic)
             ),
-            field(strings::DEVICE, device_list()),
+            field(strings::DEVICE, device_list(app, true, Message::MicDevice)),
             volume(audio.mic_volume, Message::MicVolume),
             column![text(strings::SIGNAL_LEVEL).color(SOFT), meter(0.0, 10.0)].spacing(6),
         ]
@@ -146,7 +214,10 @@ fn sound(app: &App, wide: bool) -> Element<'_, Message> {
     let system = section(
         column![
             h2(strings::SYSTEM_SOUND),
-            field(strings::OUTPUT_DEVICE, device_list()),
+            field(
+                strings::OUTPUT_DEVICE,
+                device_list(app, false, Message::OutputDevice)
+            ),
             volume(audio.system_volume, Message::SystemVolume),
         ]
         .spacing(14),
@@ -278,7 +349,7 @@ fn voice_probability<'a>(voice: u8, gate: u8) -> Element<'a, Message> {
 
 // ---- Recording ----
 
-fn recording(app: &App, wide: bool, width: f32) -> Element<'_, Message> {
+fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
     let capture = &app.settings.capture;
     let mut lengths: Vec<(String, bool, bool, Message)> = BUFFER_PRESETS
         .iter()
@@ -325,6 +396,9 @@ fn recording(app: &App, wide: bool, width: f32) -> Element<'_, Message> {
         );
     }
     buffer = buffer.push(caption(strings::buffer_estimate(capture.buffer_size_mb())));
+    for line in buffer_warnings(app) {
+        buffer = buffer.push(line);
+    }
 
     let monitor = capture.source == CaptureSource::Monitor;
     let source_pill = |label: &'static str, active: bool, source| {
@@ -361,7 +435,7 @@ fn recording(app: &App, wide: bool, width: f32) -> Element<'_, Message> {
     ]
     .spacing(14);
 
-    let group = |label: &'static str, tip: &'static str, items| -> Element<'_, Message> {
+    let group = |label: &'static str, tip: &'a str, items| -> Element<'a, Message> {
         column![
             row![text(label).color(SOFT), help(tip)]
                 .spacing(8)
@@ -372,18 +446,31 @@ fn recording(app: &App, wide: bool, width: f32) -> Element<'_, Message> {
         .width(Length::Fill)
         .into()
     };
+    // Until the probe finishes every codec stays clickable.
+    let works = |c: Codec| {
+        app.encoders
+            .is_none_or(|support| support.get(video_codec(c)).is_some())
+    };
     let codec = group(
         strings::CODEC,
-        strings::CODEC_TIP,
-        [
-            (Codec::H264, "H.264"),
-            (Codec::Hevc, "HEVC"),
-            (Codec::Av1, "AV1"),
-        ]
-        .into_iter()
-        .map(|(c, l)| (l.to_owned(), capture.codec == c, true, Message::Codec(c)))
-        .collect(),
+        &app.codec_tip,
+        [Codec::H264, Codec::Hevc, Codec::Av1]
+            .into_iter()
+            .map(|c| {
+                (
+                    codec_name(video_codec(c)).to_owned(),
+                    capture.codec == c,
+                    works(c),
+                    Message::Codec(c),
+                )
+            })
+            .collect(),
     );
+    let codec_warning = (!works(capture.codec)).then(|| {
+        warning(strings::codec_unavailable(codec_name(video_codec(
+            capture.codec,
+        ))))
+    });
     let fps = group(
         strings::FPS,
         strings::FPS_TIP,
@@ -438,7 +525,11 @@ fn recording(app: &App, wide: bool, width: f32) -> Element<'_, Message> {
         .spacing(20)
         .into()
     };
-    let video = section(column![h2(strings::VIDEO), groups].spacing(20));
+    let video = section(
+        column![h2(strings::VIDEO), groups]
+            .push(codec_warning)
+            .spacing(20),
+    );
 
     column![pair(wide, section(buffer), section(source)), video]
         .spacing(16)
@@ -459,9 +550,17 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
             Folder::Buffer => strings::FOLDER_BUFFER,
         };
         let path = app.folder(folder).display().to_string();
+        let mut info = column![text(label), caption(path)]
+            .spacing(2)
+            .width(Length::Fill);
+        if folder == Folder::Buffer {
+            for line in buffer_warnings(app) {
+                info = info.push(container(line).padding(iced::padding::top(6)));
+            }
+        }
         folders = folders.push(divider()).push(
             row![
-                column![text(label), caption(path)].width(Length::Fill),
+                info,
                 button(text(strings::CHANGE))
                     .height(36)
                     .padding([8, 14])
@@ -474,7 +573,25 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
         );
     }
 
-    let used = library::query::total_size(&app.items);
+    let used = total_size(&app.items);
+    let usage = usage_level(used, super::cleanup::limit_bytes(store.limit_gb));
+    let mut usage_line = row![caption(strings::storage_usage(used, store.limit_gb))]
+        .spacing(12)
+        .align_y(Alignment::Center);
+    if store.limit_enabled {
+        usage_line = usage_line.push(space().width(Length::Fill)).push(
+            button(text(strings::CLEAN))
+                .height(36)
+                .padding([8, 14])
+                .style(theme::outline)
+                .on_press(Message::OpenCleanup),
+        );
+    }
+    let usage_warning = match (store.limit_enabled, usage) {
+        (true, Usage::Near) => Some(warning(strings::LIMIT_NEAR)),
+        (true, Usage::Over) => Some(warning(strings::LIMIT_OVER)),
+        _ => None,
+    };
     let limit = column![
         switch_row(
             strings::LIMIT,
@@ -500,8 +617,11 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
             6.0,
             SOFT
         ),
-        caption(strings::storage_usage(used, store.limit_gb)),
-        divider(),
+        usage_line,
+    ]
+    .push(usage_warning)
+    .push(divider())
+    .push(
         row![
             text(strings::SHOT_FORMAT).width(Length::Fill),
             choices(vec![
@@ -520,7 +640,7 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
             ]),
         ]
         .align_y(Alignment::Center),
-    ]
+    )
     .spacing(14);
 
     pair(wide, section(folders), section(limit))
@@ -528,14 +648,39 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
 
 // ---- Keys ----
 
+fn action_name(key: Hotkey) -> &'static str {
+    match key {
+        Hotkey::SaveClip => strings::KEY_SAVE_CLIP,
+        Hotkey::Record => strings::KEY_RECORD,
+        Hotkey::Screenshot => strings::KEY_SCREENSHOT,
+    }
+}
+
+/// Why the last combo was refused, with "Поменять местами" for a duplicate.
+fn key_issue<'a>(key: Hotkey, issue: &Issue) -> Element<'a, Message> {
+    match issue {
+        Issue::Duplicate { other, combo } => row![
+            warning(strings::key_duplicate(combo, action_name(*other))),
+            space().width(Length::Fill),
+            button(text(strings::SWAP).size(13))
+                .height(32)
+                .padding([6, 12])
+                .style(theme::outline)
+                .on_press(Message::SwapHotkeys(key, *other)),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into(),
+        Issue::Reserved(combo) => warning(strings::key_reserved(combo)),
+        Issue::NeedsModifier(combo) => warning(strings::key_needs_modifier(combo)),
+        Issue::Taken(combo) => warning(strings::key_taken(combo)),
+    }
+}
+
 fn keys(app: &App) -> Element<'_, Message> {
     let mut list = column![container(h2(strings::HOTKEYS)).padding(iced::padding::bottom(10))];
     for key in Hotkey::ALL {
-        let label = match key {
-            Hotkey::SaveClip => strings::KEY_SAVE_CLIP,
-            Hotkey::Record => strings::KEY_RECORD,
-            Hotkey::Screenshot => strings::KEY_SCREENSHOT,
-        };
+        let label = action_name(key);
         let listening = app.listening == Some(key);
         let t = app.anims.t(AnimKey::Hotkey(key), listening, app.now);
         let shown = if listening {
@@ -543,23 +688,25 @@ fn keys(app: &App) -> Element<'_, Message> {
         } else {
             app.hotkey(key)
         };
-        list = list.push(divider()).push(
-            row![
-                text(label).width(Length::Fill),
-                button(
-                    container(text(shown).font(theme::font(Weight::Medium)))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill)
-                )
-                .width(170)
-                .height(40)
-                .style(theme::hotkey(t))
-                .on_press(Message::ListenHotkey(key)),
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center)
-            .padding([12, 0]),
-        );
+        let key_row = row![
+            text(label).width(Length::Fill),
+            button(
+                container(text(shown).font(theme::font(Weight::Medium)))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+            )
+            .width(170)
+            .height(40)
+            .style(theme::hotkey(t))
+            .on_press(Message::ListenHotkey(key)),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center);
+        let mut block = column![key_row].spacing(10).padding([12, 0]);
+        if let Some(issue) = app.key_issues.get(&key) {
+            block = block.push(key_issue(key, issue));
+        }
+        list = list.push(divider()).push(block);
     }
     list = list.push(
         container(

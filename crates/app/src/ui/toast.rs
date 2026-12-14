@@ -1,4 +1,4 @@
-//! Short message at the bottom of the window, with an optional "Вернуть" button.
+//! Short message at the bottom of the window, with an optional action button.
 
 use std::time::Duration;
 
@@ -13,26 +13,41 @@ use super::{Message, strings};
 
 /// How long a toast stays on screen.
 pub const SHOW_FOR: Duration = Duration::from_millis(4500);
+/// Toasts with a button wait longer, so there is time to press it.
+pub const ACTION_SHOW_FOR: Duration = Duration::from_secs(10);
+
+/// The button next to the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// "Вернуть": brings these trashed items back.
+    Undo(Vec<ItemId>),
+    /// "Очистить": opens the cleanup window.
+    Cleanup,
+}
 
 #[derive(Debug, Clone)]
 pub struct Toast {
     pub text: String,
-    /// The trashed item that "Вернуть" brings back.
-    pub undo: Option<ItemId>,
+    pub action: Option<Action>,
     pub shown: Instant,
 }
 
 impl Toast {
-    pub fn new(text: String, undo: Option<ItemId>, now: Instant) -> Self {
+    pub fn new(text: String, action: Option<Action>, now: Instant) -> Self {
         Self {
             text,
-            undo,
+            action,
             shown: now,
         }
     }
 
     pub fn expired(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.shown) >= SHOW_FOR
+        let show_for = if self.action.is_some() {
+            ACTION_SHOW_FOR
+        } else {
+            SHOW_FOR
+        };
+        now.saturating_duration_since(self.shown) >= show_for
     }
 }
 
@@ -41,14 +56,19 @@ pub fn view(toast: &Toast, t: f32) -> Element<'_, Message> {
     let mut content = row![text(toast.text.as_str())]
         .spacing(14)
         .align_y(Alignment::Center);
-    match toast.undo {
-        Some(_) => {
+    let label = match &toast.action {
+        Some(Action::Undo(_)) => Some(strings::UNDO),
+        Some(Action::Cleanup) => Some(strings::CLEAN),
+        None => None,
+    };
+    match label {
+        Some(label) => {
             content = content.push(
-                button(text(strings::UNDO).font(theme::font(Weight::Semibold)))
+                button(text(label).font(theme::font(Weight::Semibold)))
                     .height(36)
                     .padding([8, 16])
                     .style(theme::primary)
-                    .on_press(Message::Undo),
+                    .on_press(Message::ToastAction),
             );
         }
         None => content = content.push(space().width(12)),
@@ -78,5 +98,13 @@ mod tests {
         let toast = Toast::new("x".into(), None, start);
         assert!(!toast.expired(start + Duration::from_millis(4000)));
         assert!(toast.expired(start + SHOW_FOR));
+    }
+
+    #[test]
+    fn toast_with_a_button_stays_longer() {
+        let start = Instant::now();
+        let toast = Toast::new("x".into(), Some(Action::Cleanup), start);
+        assert!(!toast.expired(start + Duration::from_secs(8)));
+        assert!(toast.expired(start + ACTION_SHOW_FOR));
     }
 }

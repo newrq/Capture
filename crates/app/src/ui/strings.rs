@@ -258,6 +258,102 @@ pub fn buffer_length(seconds: u32) -> String {
     }
 }
 
+// ---- Settings that read the system (phase 2) ----
+
+pub fn default_device(name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("По умолчанию — {name}"),
+        None => DEFAULT_DEVICE.to_owned(),
+    }
+}
+pub const DEVICE_MISSING: &str = "Устройство не найдено";
+pub const DEVICE_LOADING: &str = "Ищем устройства…";
+pub const DEVICE_MISSING_HINT: &str =
+    "Выбранное устройство отключено. Пока пишем с устройства по умолчанию.";
+
+/// Codec help text; `unavailable` are codecs this graphics card cannot encode.
+pub fn codec_tip(unavailable: &[&str], software: bool) -> String {
+    let mut tip = String::from(
+        "H.264 открывается везде. HEVC даёт ту же картинку при меньшем размере, но не все плееры его понимают.",
+    );
+    match unavailable {
+        [] => {}
+        [one] => tip.push_str(&format!(
+            " {one} недоступен: ваша видеокарта его не поддерживает."
+        )),
+        [rest @ .., last] => tip.push_str(&format!(
+            " {} и {last} недоступны: ваша видеокарта их не поддерживает.",
+            rest.join(", ")
+        )),
+    }
+    tip.push_str(if software {
+        " Видеокарта не кодирует видео, поэтому запись идёт через процессор и игра может терять FPS."
+    } else {
+        " Кодирует видеокарта, поэтому игра почти не теряет FPS."
+    });
+    tip
+}
+
+pub fn codec_unavailable(name: &str) -> String {
+    format!("{name} недоступен на этой видеокарте. Выберите другой кодек.")
+}
+
+pub const FOLDER_NOT_WRITABLE: &str = "Нет доступа к этой папке. Выберите другую.";
+pub const BUFFER_ON_HDD: &str =
+    "Папка буфера на жёстком диске (HDD). Буфер пишет на диск постоянно, лучше выбрать SSD.";
+
+pub fn buffer_low_space(free: u64) -> String {
+    format!(
+        "На диске с буфером свободно {}. Этого мало для буфера.",
+        size(free)
+    )
+}
+
+pub fn key_duplicate(combo: &str, action: &str) -> String {
+    format!("{combo} уже назначено на «{action}»")
+}
+pub const SWAP: &str = "Поменять местами";
+
+pub fn key_reserved(combo: &str) -> String {
+    format!("{combo} использует Windows. Выберите другое сочетание.")
+}
+
+pub fn key_needs_modifier(combo: &str) -> String {
+    format!("{combo} сработает при наборе текста. Добавьте Ctrl или Alt.")
+}
+
+pub fn key_taken(combo: &str) -> String {
+    format!("{combo} занято другой программой. Выберите другое сочетание.")
+}
+
+pub const LIMIT_NEAR: &str = "Место почти закончилось.";
+pub const LIMIT_OVER: &str = "Клипы заняли больше лимита.";
+pub const CLEAN: &str = "Очистить";
+pub const CLEAN_TITLE: &str = "Очистить место";
+pub const CLEAN_HINT: &str =
+    "Самые старые файлы уже отмечены. Избранные мы не отмечаем, но их можно выбрать вручную.";
+pub const CLEAN_EMPTY: &str = "В библиотеке пока нет файлов.";
+
+pub fn clean_summary(used: u64, limit_gb: u32, freed: u64) -> String {
+    format!(
+        "Занято {} из {limit_gb} ГБ. Отмеченные файлы уйдут в корзину, освободится {}.",
+        size(used),
+        size(freed)
+    )
+}
+
+pub fn clean_confirm(n: usize) -> String {
+    format!("В корзину ({n})")
+}
+
+pub fn cleaned(n: usize, freed: u64) -> String {
+    format!(
+        "В корзине {} · освободилось {}",
+        plural(n, ["файл", "файла", "файлов"]),
+        size(freed)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +406,17 @@ mod tests {
     fn buffer_lengths() {
         assert_eq!(buffer_length(30), "30 с");
         assert_eq!(buffer_length(120), "2 мин");
+    }
+
+    #[test]
+    fn codec_tips() {
+        assert!(codec_tip(&["AV1"], false).contains("AV1 недоступен:"));
+        assert!(codec_tip(&["HEVC", "AV1"], true).contains("HEVC и AV1 недоступны"));
+        assert!(codec_tip(&[], true).contains("через процессор"));
+    }
+
+    #[test]
+    fn cleaned_counts_files() {
+        assert_eq!(cleaned(3, 0), "В корзине 3 файла · освободилось 0 МБ");
     }
 }

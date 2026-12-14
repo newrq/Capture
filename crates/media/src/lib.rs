@@ -1,9 +1,9 @@
 //! Thin wrapper over FFmpeg (`ffmpeg-next`): media info and thumbnails.
 
 mod encoders;
-mod image;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
+mod image;
 mod probe;
 mod thumb;
 

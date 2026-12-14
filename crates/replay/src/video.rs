@@ -266,7 +266,10 @@ impl Stats {
                 encoder,
                 fps = format!("{:.1}", self.frames as f64 / elapsed.as_secs_f64()),
                 dropped = self.dropped,
-                avg_ms = format!("{:.2}", self.busy.as_secs_f64() * 1000.0 / self.frames.max(1) as f64),
+                avg_ms = format!(
+                    "{:.2}",
+                    self.busy.as_secs_f64() * 1000.0 / self.frames.max(1) as f64
+                ),
                 worst_ms = format!("{:.2}", self.worst.as_secs_f64() * 1000.0),
                 "video encoding"
             );

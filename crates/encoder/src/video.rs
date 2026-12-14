@@ -256,7 +256,11 @@ fn options(name: &str) -> Dictionary<'static> {
     let pairs: &[(&str, &str)] = if name.ends_with("_nvenc") {
         &[("preset", "p4"), ("tune", "hq"), ("rc", "vbr")]
     } else if name.ends_with("_amf") {
-        &[("usage", "transcoding"), ("quality", "balanced"), ("rc", "vbr_peak")]
+        &[
+            ("usage", "transcoding"),
+            ("quality", "balanced"),
+            ("rc", "vbr_peak"),
+        ]
     } else if name.ends_with("_qsv") {
         &[("preset", "veryfast")]
     } else if name == "libopenh264" {
@@ -398,7 +402,10 @@ mod tests {
 
     #[test]
     fn hardware_encoder_takes_gpu_frames() {
-        let Some(name) = media::probe_encoders().h264.filter(|n| !n.starts_with("lib")) else {
+        let Some(name) = media::probe_encoders()
+            .h264
+            .filter(|n| !n.starts_with("lib"))
+        else {
             return; // No hardware H.264 encoder on this machine.
         };
         assert_keyframes_every_second(&encode_frames(name, false));
@@ -406,7 +413,10 @@ mod tests {
 
     #[test]
     fn hardware_encoder_takes_memory_frames() {
-        let Some(name) = media::probe_encoders().h264.filter(|n| !n.starts_with("lib")) else {
+        let Some(name) = media::probe_encoders()
+            .h264
+            .filter(|n| !n.starts_with("lib"))
+        else {
             return;
         };
         assert_keyframes_every_second(&encode_frames(name, true));

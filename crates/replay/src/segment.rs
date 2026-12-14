@@ -86,7 +86,10 @@ pub fn read_segment(path: &Path) -> io::Result<Vec<Record>> {
     let mut magic = [0u8; 8];
     input.read_exact(&mut magic)?;
     if &magic != MAGIC {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a segment file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a segment file",
+        ));
     }
     let mut records = Vec::new();
     loop {

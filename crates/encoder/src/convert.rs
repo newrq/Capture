@@ -12,9 +12,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
     D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
     D3D11_VPOV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2DARRAY, ID3D11Texture2D,
-    ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor,
-    ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView,
-    ID3D11VideoProcessorOutputView,
+    ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
@@ -74,7 +73,11 @@ impl Converter {
         index: u32,
     ) -> Result<(), EncoderError> {
         let input_size = texture_size(&frame.texture);
-        if self.processor.as_ref().is_none_or(|p| p.input != input_size) {
+        if self
+            .processor
+            .as_ref()
+            .is_none_or(|p| p.input != input_size)
+        {
             self.processor = Some(self.create_processor(input_size)?);
             self.input_view = None;
             self.output_views.clear();
@@ -103,7 +106,12 @@ impl Converter {
             let ctx = &self.video_context;
             ctx.VideoProcessorSetStreamSourceRect(&processor.processor, 0, true, Some(&source));
             ctx.VideoProcessorSetStreamDestRect(&processor.processor, 0, true, Some(&dest));
-            ctx.VideoProcessorBlt(&processor.processor, &output, 0, std::slice::from_ref(&stream))
+            ctx.VideoProcessorBlt(
+                &processor.processor,
+                &output,
+                0,
+                std::slice::from_ref(&stream),
+            )
         };
         drop(ManuallyDrop::into_inner(std::mem::take(
             &mut stream.pInputSurface,

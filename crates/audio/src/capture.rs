@@ -118,7 +118,11 @@ impl AudioCapture {
         let capture: IAudioCaptureClient = unsafe { client.GetService() }?;
         // SAFETY: the client is initialized.
         unsafe { client.Start() }?;
-        tracing::info!(?source, device = device_id.unwrap_or("default"), "audio capture started");
+        tracing::info!(
+            ?source,
+            device = device_id.unwrap_or("default"),
+            "audio capture started"
+        );
         Ok(Self {
             _com: com,
             client,

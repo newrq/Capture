@@ -109,6 +109,19 @@ pub const MONITOR: &str = "Монитор";
 pub const WINDOW: &str = "Окно";
 pub const PRIMARY_MONITOR: &str = "Основной монитор";
 pub const ACTIVE_GAME: &str = "Активная игра";
+pub const ACTIVE_GAME_HINT: &str = "Игра на весь экран, которая сейчас открыта";
+pub const REFRESH_WINDOWS: &str = "Обновить список";
+pub const NO_WINDOWS: &str = "Открытых окон не найдено";
+
+/// "Монитор 1, 1920×1080, основной".
+pub fn monitor_label(index: usize, width: u32, height: u32, primary: bool) -> String {
+    let main = if primary { ", основной" } else { "" };
+    format!("Монитор {}, {width}×{height}{main}", index + 1)
+}
+
+pub fn window_not_running(title: &str) -> String {
+    format!("{title} (не запущено)")
+}
 pub const VIDEO: &str = "Видео";
 pub const CODEC: &str = "Кодек";
 pub const CODEC_TIP: &str = "H.264 открывается везде. HEVC даёт ту же картинку при меньшем размере, но не все плееры его понимают. AV1 доступен не на всех видеокартах. Кодирует видеокарта, поэтому игра почти не теряет FPS.";
@@ -303,6 +316,26 @@ pub fn codec_unavailable(name: &str) -> String {
 }
 
 pub const FOLDER_NOT_WRITABLE: &str = "Нет доступа к этой папке. Выберите другую.";
+
+// ---- Capture engine ----
+
+/// File names of saved clips and screenshots start with these words.
+pub const CLIP_PREFIX: &str = "Клип";
+pub const SCREENSHOT_PREFIX: &str = "Скриншот";
+pub const CLIP_SAVED: &str = "Клип сохранён";
+pub const SCREENSHOT_SAVED: &str = "Скриншот сохранён";
+pub const BUFFER_OFF: &str = "Буфер выключен. Включите его в настройках, чтобы сохранять клипы";
+pub const BUFFER_STARTING: &str = "Буфер только запускается. Подождите пару секунд";
+pub const NOTHING_TO_SAVE: &str = "В буфере пока ничего нет. Подождите пару секунд";
+pub const CLIP_FAILED: &str = "Не удалось сохранить клип";
+pub const SCREENSHOT_FAILED: &str = "Не удалось сделать скриншот";
+pub const CAPTURE_FAILED: &str = "Не удалось начать запись экрана";
+pub const AUDIO_FAILED: &str = "Звук не записывается: устройство недоступно";
+pub const BUFFER_DISK_FAILED: &str =
+    "Буфер не пишется на диск. Проверьте свободное место и папку буфера";
+pub const WAITING_WINDOW: &str = "Окно не открыто. Запись начнётся, когда оно появится";
+pub const RECORDING_LATER: &str = "Обычная запись появится в следующей версии";
+pub const LISTEN_STOP: &str = "Остановить";
 pub const BUFFER_ON_HDD: &str =
     "Папка буфера на жёстком диске (HDD). Буфер пишет на диск постоянно, лучше выбрать SSD.";
 

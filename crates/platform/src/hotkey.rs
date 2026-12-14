@@ -2,10 +2,10 @@
 
 use capture_core::hotkey::Combo;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
-    VK_APPS, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT,
-    VK_LEFT, VK_NEXT, VK_NUMLOCK, VK_PAUSE, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SCROLL, VK_SNAPSHOT,
-    VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    UnregisterHotKey, VK_APPS, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
+    VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_NUMLOCK, VK_PAUSE, VK_PRIOR, VK_RETURN, VK_RIGHT,
+    VK_SCROLL, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP, VkKeyScanW,
 };
 
 /// Virtual-key code for a key name from a combo ("S", "1", "F10", "Space", "-").
@@ -59,11 +59,8 @@ fn layout_vk(c: char) -> Option<u32> {
     (scan != -1).then_some(u32::from(scan as u16 & 0xFF))
 }
 
-/// `Some(true)` when another program holds `combo`; `None` when the key has no code.
-/// Registers the combo for a moment and frees it again.
-pub fn hotkey_taken(combo: &Combo) -> Option<bool> {
-    const PROBE_ID: i32 = 0x7EF0;
-    let vk = vk_of(&combo.key)?;
+/// `RegisterHotKey` modifier flags of a combo; holding the keys does not repeat the hotkey.
+pub(crate) fn modifiers(combo: &Combo) -> HOT_KEY_MODIFIERS {
     let mut mods = MOD_NOREPEAT;
     for (on, flag) in [
         (combo.ctrl, MOD_CONTROL),
@@ -75,6 +72,15 @@ pub fn hotkey_taken(combo: &Combo) -> Option<bool> {
             mods |= flag;
         }
     }
+    mods
+}
+
+/// `Some(true)` when another program holds `combo`; `None` when the key has no code.
+/// Registers the combo for a moment and frees it again.
+pub fn hotkey_taken(combo: &Combo) -> Option<bool> {
+    const PROBE_ID: i32 = 0x7EF0;
+    let vk = vk_of(&combo.key)?;
+    let mods = modifiers(combo);
     // SAFETY: thread-level registration (no window) that is undone right away.
     match unsafe { RegisterHotKey(None, PROBE_ID, mods, vk) } {
         Ok(()) => {

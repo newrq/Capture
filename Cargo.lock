@@ -126,6 +126,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "audio",
+ "capture",
  "capture-core",
  "chrono",
  "clipboard-win",
@@ -133,6 +134,7 @@ dependencies = [
  "library",
  "media",
  "platform",
+ "replay",
  "rfd",
  "tracing",
  "tracing-appender",
@@ -3382,6 +3384,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -3782,6 +3785,22 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "replay"
+version = "0.1.0"
+dependencies = [
+ "audio",
+ "capture",
+ "capture-core",
+ "chrono",
+ "encoder",
+ "ffmpeg-next",
+ "media",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
 
 [[package]]
 name = "resvg"

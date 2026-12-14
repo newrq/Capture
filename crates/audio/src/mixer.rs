@@ -50,7 +50,8 @@ impl Aligner {
         };
         // Before `front` nothing can be stored at all.
         let skip = skip.max((self.front - pos).clamp(0, frames)) as usize;
-        self.buf.extend(&samples[skip * CHANNELS..frames as usize * CHANNELS]);
+        self.buf
+            .extend(&samples[skip * CHANNELS..frames as usize * CHANNELS]);
     }
 
     fn pad(&mut self, frames: i64) {

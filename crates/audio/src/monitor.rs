@@ -99,7 +99,11 @@ fn run(
         }
         mono.clear();
         capture.read(&mut |samples, _| {
-            mono.extend(samples.chunks_exact(CHANNELS).map(|f| (f[0] + f[1]) * 0.5 * gain));
+            mono.extend(
+                samples
+                    .chunks_exact(CHANNELS)
+                    .map(|f| (f[0] + f[1]) * 0.5 * gain),
+            );
         })?;
         let mut error = None;
         denoiser.push(&mono, 0, &mut |frame, _| {

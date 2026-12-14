@@ -9,9 +9,11 @@ mod feed;
 mod icons;
 mod keys;
 mod library;
+mod recorder;
 mod settings;
 mod sidebar;
 mod strings;
+mod targets;
 mod theme;
 mod toast;
 mod viewer;
@@ -330,7 +332,19 @@ pub enum Message {
     ToastAction,
     FlushSettings,
     SettingsSaved(Result<(), String>),
-    /// For controls that have nothing to change yet (device lists before phase 4).
+    RecorderReady(recorder::Bridge),
+    Engine(replay::EngineEvent),
+    EngineStopped,
+    HotkeyPressed(i32),
+    HotkeysRegistered(Vec<(i32, bool)>),
+    ScreenshotDone(Result<PathBuf, String>),
+    RefreshTargets,
+    Targets(Vec<capture::MonitorInfo>, Vec<capture::WindowInfo>),
+    Monitor(targets::MonitorChoice),
+    PickWindow(capture_core::settings::WindowChoice),
+    MicLevels,
+    ListenSelf,
+    /// For controls that have nothing to change yet.
     Ignore,
 }
 
@@ -389,6 +403,15 @@ pub struct App {
     drawer_open: bool,
     /// Screenshot shown full size instead of the grid.
     viewer: Option<ItemId>,
+
+    recorder: recorder::Recorder,
+    /// Monitors and windows for the "what to record" lists; filled on the Recording tab.
+    monitors: Vec<capture::MonitorInfo>,
+    windows: Vec<targets::WindowRow>,
+    /// The microphone check runs while the Sound tab is open.
+    mic_test: Option<(MicTestKey, audio::MicTest)>,
+    mic_levels: audio::Levels,
+    listen_self: bool,
 }
 
 impl App {
@@ -437,6 +460,12 @@ impl App {
             drawer: None,
             drawer_open: false,
             viewer: None,
+            recorder: recorder::Recorder::default(),
+            monitors: Vec::new(),
+            windows: Vec::new(),
+            mic_test: None,
+            mic_levels: audio::Levels::default(),
+            listen_self: false,
             settings,
         };
         let buffer_disk = app.refresh_buffer_disk();
@@ -449,6 +478,19 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        // Frames and timers change no settings: the engine and hotkeys stay as they are.
+        let quiet = matches!(
+            message,
+            Message::Frame(_) | Message::Tick(_) | Message::MicLevels | Message::Hover(_)
+        );
+        let task = self.handle(message);
+        if quiet {
+            return task;
+        }
+        Task::batch([task, self.sync_capture()])
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         let now = Instant::now();
         self.now = now;
         match message {
@@ -508,7 +550,7 @@ impl App {
                     "record button (capture comes in phase 5)"
                 );
             }
-            Message::SaveClip => tracing::info!("save clip pressed (capture comes in phase 5)"),
+            Message::SaveClip => self.save_clip(now),
             Message::Filter(filter) => {
                 self.anims.set(AnimKey::Filter(self.filter), false, now);
                 self.anims.set(AnimKey::Filter(filter), true, now);
@@ -695,10 +737,13 @@ impl App {
                 match tab {
                     Tab::Keys => {
                         self.key_issues =
-                            keys::audit(&self.settings.hotkeys, keys::taken_by_others);
+                            keys::audit(&self.settings.hotkeys, |c| self.taken_by_others(c));
                     }
                     // Free space changes while the app runs.
-                    Tab::Recording | Tab::Storage => return self.refresh_buffer_disk(),
+                    Tab::Recording => {
+                        return Task::batch([self.refresh_buffer_disk(), refresh_targets()]);
+                    }
+                    Tab::Storage => return self.refresh_buffer_disk(),
                     Tab::Sound | Tab::General => {}
                 }
             }
@@ -775,9 +820,51 @@ impl App {
             }
             Message::SwapHotkeys(target, other) => {
                 self.change(|s| s.hotkeys.swap(target, other));
-                self.key_issues = keys::audit(&self.settings.hotkeys, keys::taken_by_others);
+                self.key_issues = keys::audit(&self.settings.hotkeys, |c| self.taken_by_others(c));
             }
             Message::OpenCleanup => self.open_cleanup(now),
+
+            Message::RecorderReady(bridge) => self.recorder.connect(bridge),
+            Message::EngineStopped => self.recorder.stopped(),
+            Message::Engine(event) => self.engine_event(event, now),
+            Message::HotkeyPressed(id) => match recorder::hotkey_of(id) {
+                Some(Hotkey::SaveClip) => self.save_clip(now),
+                Some(Hotkey::Screenshot) => return self.screenshot(),
+                Some(Hotkey::Record) => {
+                    self.show_toast(strings::RECORDING_LATER.to_owned(), None, now);
+                }
+                None => {}
+            },
+            Message::HotkeysRegistered(results) => {
+                for id in self.recorder.registered(&results) {
+                    let Some(key) = recorder::hotkey_of(id) else {
+                        continue;
+                    };
+                    tracing::warn!(?key, "another program holds this hotkey");
+                    let combo = self.settings.hotkeys.get(key).to_owned();
+                    self.key_issues.insert(key, keys::Issue::Taken(combo));
+                }
+            }
+            Message::ScreenshotDone(result) => match result {
+                Ok(path) => self.saved(strings::SCREENSHOT_SAVED, &path, now),
+                Err(err) => {
+                    tracing::warn!(error = %err, "screenshot failed");
+                    self.show_toast(strings::SCREENSHOT_FAILED.to_owned(), None, now);
+                }
+            },
+            Message::RefreshTargets => return refresh_targets(),
+            Message::Targets(monitors, windows) => {
+                self.monitors = monitors;
+                self.windows = targets::rows(windows);
+            }
+            Message::Monitor(choice) => self.change(|s| s.capture.monitor = choice.id),
+            Message::PickWindow(choice) => self.change(|s| s.capture.window = choice),
+            Message::MicLevels => {
+                if let Some((_, test)) = &self.mic_test {
+                    self.mic_levels = test.levels();
+                }
+            }
+            Message::ListenSelf => self.listen_self = !self.listen_self,
             Message::CleanupToggle(id) => {
                 if let Some(c) = &mut self.cleanup {
                     c.toggle(id);
@@ -824,7 +911,7 @@ impl App {
                     self.anims.set(AnimKey::Hotkey(old), false, now);
                 }
                 self.change(|s| s.hotkeys = Default::default());
-                self.key_issues = keys::audit(&self.settings.hotkeys, keys::taken_by_others);
+                self.key_issues = keys::audit(&self.settings.hotkeys, |c| self.taken_by_others(c));
             }
             Message::FlushSettings => {
                 if self.dirty && !self.saving {
@@ -899,6 +986,10 @@ impl App {
             subs.push(iced::event::listen_with(escape_key));
         }
         subs.push(Subscription::run(device_stream));
+        subs.push(Subscription::run(recorder::bridge));
+        if self.mic_test.is_some() {
+            subs.push(time::every(Duration::from_millis(50)).map(|_| Message::MicLevels));
+        }
         if self.toast_on {
             subs.push(time::every(Duration::from_millis(250)).map(Message::Tick));
         }
@@ -920,6 +1011,138 @@ impl App {
         self.toast = Some(toast::Toast::new(text, action, now));
         self.toast_on = true;
         self.anims.set(AnimKey::Toast, true, now);
+    }
+
+    /// After every change: the engine, the hotkeys and the mic check follow the settings.
+    fn sync_capture(&mut self) -> Task<Message> {
+        let keys = if self.listening.is_some() {
+            // While a new combo is typed, our own hotkeys must not swallow it.
+            Vec::new()
+        } else {
+            Hotkey::ALL
+                .into_iter()
+                .filter_map(|key| {
+                    capture_core::hotkey::Combo::parse(self.settings.hotkeys.get(key))
+                        .map(|combo| (recorder::hotkey_id(key), combo))
+                })
+                .collect()
+        };
+        self.recorder.set_hotkeys(keys);
+        self.sync_mic_test();
+        let wanted = self
+            .encoders
+            .and_then(|support| recorder::engine_config(&self.settings, &support));
+        self.recorder.sync(wanted)
+    }
+
+    /// The mic check runs on the Sound tab; "listen to yourself" adds playback.
+    fn sync_mic_test(&mut self) {
+        let audio = &self.settings.audio;
+        let wanted = (self.page == Page::Settings && self.tab == Tab::Sound && audio.mic_enabled)
+            .then(|| MicTestKey {
+                mic: audio.mic_device.clone(),
+                output: self.listen_self.then(|| audio.system_device.clone()),
+                gain: audio.mic_volume,
+            });
+        if self.mic_test.as_ref().map(|(key, _)| key) != wanted.as_ref() {
+            self.mic_test = wanted.map(|key| {
+                let test = audio::MicTest::start(
+                    key.mic.clone(),
+                    key.output.clone(),
+                    recorder::noise_config(&self.settings),
+                    f32::from(key.gain) / 100.0,
+                );
+                (key, test)
+            });
+            if self.mic_test.is_none() {
+                self.mic_levels = audio::Levels::default();
+                self.listen_self = false;
+            }
+        }
+        if let Some((_, test)) = &self.mic_test {
+            test.set_noise(recorder::noise_config(&self.settings));
+        }
+    }
+
+    fn save_clip(&mut self, now: Instant) {
+        if self.recorder.send(replay::Command::SaveClip) {
+            return;
+        }
+        let text = if self.settings.capture.buffer_enabled {
+            strings::BUFFER_STARTING
+        } else {
+            strings::BUFFER_OFF
+        };
+        self.show_toast(text.to_owned(), None, now);
+    }
+
+    /// From the running engine, or with a one-off capture when the buffer is off.
+    fn screenshot(&mut self) -> Task<Message> {
+        if self.recorder.send(replay::Command::Screenshot) {
+            return Task::none();
+        }
+        let source = recorder::capture_choice(&self.settings);
+        let storage = &self.settings.storage;
+        let (dir, format) = (storage.screenshots_dir.clone(), storage.screenshot_format);
+        Task::perform(
+            background(move || {
+                replay::screenshot_once(&source, &dir, format, strings::SCREENSHOT_PREFIX)
+                    .map_err(|err| err.to_string())
+            }),
+            |result| {
+                Message::ScreenshotDone(
+                    result.unwrap_or_else(|| Err("the screenshot thread did not run".into())),
+                )
+            },
+        )
+    }
+
+    fn engine_event(&mut self, event: replay::EngineEvent, now: Instant) {
+        use replay::{EngineEvent, FailureKind};
+        match event {
+            EngineEvent::Started {
+                width,
+                height,
+                encoder,
+                gpu_frames,
+            } => tracing::info!(width, height, encoder, gpu_frames, "buffer is recording"),
+            EngineEvent::WaitingForWindow => {
+                self.show_toast(strings::WAITING_WINDOW.to_owned(), None, now);
+            }
+            EngineEvent::ClipSaved(path) => self.saved(strings::CLIP_SAVED, &path, now),
+            EngineEvent::ScreenshotSaved(path) => {
+                self.saved(strings::SCREENSHOT_SAVED, &path, now);
+            }
+            EngineEvent::Failed(failure) => {
+                tracing::warn!(kind = ?failure.kind, detail = %failure.detail, "engine problem");
+                let text = match failure.kind {
+                    FailureKind::Video => strings::CAPTURE_FAILED,
+                    FailureKind::Audio => strings::AUDIO_FAILED,
+                    FailureKind::Disk => strings::BUFFER_DISK_FAILED,
+                    FailureKind::NothingToSave => strings::NOTHING_TO_SAVE,
+                    FailureKind::SaveClip => strings::CLIP_FAILED,
+                    FailureKind::Screenshot => strings::SCREENSHOT_FAILED,
+                };
+                self.show_toast(text.to_owned(), None, now);
+            }
+        }
+    }
+
+    /// Sound and message after a clip or screenshot is saved, as the settings ask.
+    fn saved(&mut self, text: &str, path: &std::path::Path, now: Instant) {
+        tracing::info!(path = %path.display(), "saved");
+        let general = &self.settings.general;
+        if general.sound_on_save {
+            platform::play_chime();
+        }
+        if general.notify_on_save {
+            self.show_toast(text.to_owned(), None, now);
+        }
+    }
+
+    /// Whether another program holds `combo`; combos we registered ourselves do not count.
+    fn taken_by_others(&self, combo: &capture_core::hotkey::Combo) -> bool {
+        !self.recorder.holds(combo) && keys::taken_by_others(combo)
     }
 
     /// Reads free space and drive type of the buffer folder in the background.
@@ -1062,7 +1285,7 @@ impl App {
                 .get(target)
                 .eq_ignore_ascii_case(&combo);
             // Our own current combo is fine even if a probe would call it taken.
-            let taken = |c: &capture_core::hotkey::Combo| !unchanged && keys::taken_by_others(c);
+            let taken = |c: &capture_core::hotkey::Combo| !unchanged && self.taken_by_others(c);
             match keys::check(&self.settings.hotkeys, target, &combo, taken) {
                 Some(issue) => {
                     self.key_issues.insert(target, issue);
@@ -1070,7 +1293,8 @@ impl App {
                 None => {
                     self.change(|s| s.hotkeys.set(target, combo));
                     // Re-check every row: fixing one can clear a duplicate shown on another.
-                    self.key_issues = keys::audit(&self.settings.hotkeys, keys::taken_by_others);
+                    self.key_issues =
+                        keys::audit(&self.settings.hotkeys, |c| self.taken_by_others(c));
                 }
             }
         }
@@ -1196,6 +1420,26 @@ fn resize_frame(content: Element<'_, Message>) -> Element<'_, Message> {
         ],
     ]
     .into()
+}
+
+/// What the running mic check was started with; a change starts it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MicTestKey {
+    mic: Option<String>,
+    /// `Some` while "listen to yourself" plays to this output device.
+    output: Option<Option<String>>,
+    gain: u8,
+}
+
+/// Lists monitors and windows (with icons) in the background.
+fn refresh_targets() -> Task<Message> {
+    Task::perform(
+        background(|| (capture::monitors(), capture::windows())),
+        |lists| {
+            let (monitors, windows) = lists.unwrap_or_default();
+            Message::Targets(monitors, windows)
+        },
+    )
 }
 
 /// Runs blocking work (FFmpeg, disks, COM) on its own thread so the UI never waits.

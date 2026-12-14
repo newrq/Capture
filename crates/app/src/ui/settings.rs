@@ -18,6 +18,8 @@ use super::devices::{self, Choice};
 use super::icons::{self, icon};
 use super::keys::Issue;
 use super::library::window_bar;
+use super::recorder::meter_level;
+use super::targets;
 use super::theme::{self, DIM, MUTED, SOFT};
 use super::widgets::{
     bar, caption, choices, divider, h2, help, label_value, meter, section, switch_row, warning,
@@ -27,7 +29,7 @@ use super::{AnimKey, App, Folder, Hotkey, Message, Tab, Toggle, same_folder, str
 /// Room left on the buffer drive besides the buffer itself, in bytes.
 const BUFFER_SPARE: u64 = 1024 * 1024 * 1024;
 
-fn video_codec(codec: Codec) -> VideoCodec {
+pub(super) fn video_codec(codec: Codec) -> VideoCodec {
     match codec {
         Codec::H264 => VideoCodec::H264,
         Codec::Hevc => VideoCodec::Hevc,
@@ -208,7 +210,14 @@ fn sound(app: &App, wide: bool) -> Element<'_, Message> {
             ),
             field(strings::DEVICE, device_list(app, true, Message::MicDevice)),
             volume(audio.mic_volume, Message::MicVolume),
-            column![text(strings::SIGNAL_LEVEL).color(SOFT), meter(0.0, 10.0)].spacing(6),
+            column![
+                text(strings::SIGNAL_LEVEL).color(SOFT),
+                meter(
+                    meter_level(app.mic_levels.before * f32::from(audio.mic_volume) / 100.0),
+                    10.0
+                )
+            ]
+            .spacing(6),
         ]
         .spacing(14),
     );
@@ -231,6 +240,8 @@ fn sound(app: &App, wide: bool) -> Element<'_, Message> {
 fn noise(app: &App, wide: bool) -> Element<'_, Message> {
     let ns = &app.settings.audio.noise;
     let gate = ns.voice_threshold;
+    let levels = app.mic_levels;
+    let mic_on = app.settings.audio.mic_enabled;
     let sliders = column![
         column![
             label_value(
@@ -269,11 +280,19 @@ fn noise(app: &App, wide: bool) -> Element<'_, Message> {
                 .style(theme::range),
         ]
         .spacing(8),
-        // Plays the processed mic back; needs the audio engine (phase 4).
-        button(text(strings::LISTEN_SELF).font(theme::font(Weight::Medium)))
-            .height(44)
-            .padding([12, 20])
-            .style(theme::outline),
+        // Plays the processed mic to the output device chosen above.
+        button(
+            text(if app.listen_self {
+                strings::LISTEN_STOP
+            } else {
+                strings::LISTEN_SELF
+            })
+            .font(theme::font(Weight::Medium))
+        )
+        .height(44)
+        .padding([12, 20])
+        .style(theme::outline)
+        .on_press_maybe(mic_on.then_some(Message::ListenSelf)),
     ]
     .spacing(20)
     .width(Length::Fill);
@@ -281,9 +300,20 @@ fn noise(app: &App, wide: bool) -> Element<'_, Message> {
     let live = container(
         column![
             text(strings::LIVE_RESULT).font(theme::font(Weight::Medium)),
-            column![caption(strings::BEFORE_PROCESSING), meter(0.0, 12.0)].spacing(6),
-            column![caption(strings::AFTER_PROCESSING), meter(0.0, 12.0)].spacing(6),
-            voice_probability(0, if ns.enabled { gate } else { 0 }),
+            column![
+                caption(strings::BEFORE_PROCESSING),
+                meter(meter_level(levels.before), 12.0)
+            ]
+            .spacing(6),
+            column![
+                caption(strings::AFTER_PROCESSING),
+                meter(meter_level(levels.after), 12.0)
+            ]
+            .spacing(6),
+            voice_probability(
+                (levels.voice * 100.0).round() as u8,
+                if ns.enabled { gate } else { 0 }
+            ),
         ]
         .spacing(16),
     )
@@ -413,10 +443,18 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
         .style(theme::choice(active))
         .on_press(Message::Source(source))
     };
-    let (target_label, target) = if monitor {
-        (strings::MONITOR, strings::PRIMARY_MONITOR)
+    let target: Element<'a, Message> = if monitor {
+        let (list, selected) = targets::monitor_options(&app.monitors, capture.monitor.as_deref());
+        field(
+            strings::MONITOR,
+            pick_list(list, Some(selected), Message::Monitor)
+                .width(Length::Fill)
+                .padding([12, 14])
+                .style(theme::select)
+                .menu_style(theme::menu),
+        )
     } else {
-        (strings::WINDOW, strings::ACTIVE_GAME)
+        window_list(app)
     };
     let source = column![
         h2(strings::WHAT_TO_RECORD),
@@ -425,14 +463,7 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
             source_pill(strings::ONE_WINDOW, !monitor, CaptureSource::Window),
         ]
         .spacing(6),
-        field(
-            target_label,
-            pick_list([target], Some(target), |_| Message::Ignore)
-                .width(Length::Fill)
-                .padding([12, 14])
-                .style(theme::select)
-                .menu_style(theme::menu),
-        ),
+        target,
     ]
     .spacing(14);
 
@@ -535,6 +566,88 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
     column![pair(wide, section(buffer), section(source)), video]
         .spacing(16)
         .into()
+}
+
+/// "Active game" plus every open window, with icons; the picked one is highlighted.
+fn window_list(app: &App) -> Element<'_, Message> {
+    use capture_core::settings::WindowChoice;
+    use iced::widget::image;
+
+    let saved = &app.settings.capture.window;
+    let entry = |icon: Element<'static, Message>,
+                 title: String,
+                 hint: String,
+                 active: bool,
+                 choice: WindowChoice|
+     -> Element<'static, Message> {
+        button(
+            row![
+                container(icon).width(24).center_x(24),
+                column![
+                    text(title).wrapping(text::Wrapping::None),
+                    text(hint)
+                        .size(12)
+                        .color(MUTED)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(theme::choice(active))
+        .on_press(Message::PickWindow(choice))
+        .into()
+    };
+    let blank = || -> Element<'static, Message> { Space::new().width(20).height(20).into() };
+
+    let mut rows = column![entry(
+        icon(icons::LOGO, 18.0, SOFT).into(),
+        strings::ACTIVE_GAME.to_owned(),
+        strings::ACTIVE_GAME_HINT.to_owned(),
+        *saved == WindowChoice::ActiveGame,
+        WindowChoice::ActiveGame,
+    )]
+    .spacing(4);
+    if let Some(title) = targets::missing_saved(&app.windows, saved) {
+        let hint = match saved {
+            WindowChoice::Specific { exe, .. } => exe.clone(),
+            WindowChoice::ActiveGame => String::new(),
+        };
+        rows = rows.push(entry(blank(), title, hint, true, saved.clone()));
+    }
+    for window in &app.windows {
+        let picture: Element<'static, Message> = match &window.icon {
+            Some(handle) => image(handle.clone()).width(20).height(20).into(),
+            None => blank(),
+        };
+        rows = rows.push(entry(
+            picture,
+            window.title.clone(),
+            window.exe.clone(),
+            window.is(saved),
+            window.choice(),
+        ));
+    }
+    if app.windows.is_empty() {
+        rows = rows.push(caption(strings::NO_WINDOWS));
+    }
+    column![
+        row![
+            text(strings::WINDOW).color(SOFT).width(Length::Fill),
+            button(text(strings::REFRESH_WINDOWS).size(13))
+                .padding([6, 12])
+                .style(theme::outline)
+                .on_press(Message::RefreshTargets),
+        ]
+        .align_y(Alignment::Center),
+        scrollable(rows).height(Length::Shrink).height(280),
+    ]
+    .spacing(8)
+    .into()
 }
 
 // ---- Storage ----

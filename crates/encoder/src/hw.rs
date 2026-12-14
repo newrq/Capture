@@ -19,7 +19,8 @@ pub(crate) struct HwFrames {
 impl HwFrames {
     pub(crate) fn new(gpu: &Gpu, width: u32, height: u32) -> Result<Self, EncoderError> {
         // SAFETY: plain allocation; checked for null below and owned by `Self` from then on.
-        let device = unsafe { ffi::av_hwdevice_ctx_alloc(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA) };
+        let device =
+            unsafe { ffi::av_hwdevice_ctx_alloc(ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA) };
         if device.is_null() {
             return Err(EncoderError::HwFrames(-1));
         }
@@ -75,7 +76,11 @@ impl HwFrames {
         // SAFETY: `frame` owns a valid AVFrame; unref then refill from our pool.
         unsafe {
             ffi::av_frame_unref(frame.as_mut_ptr());
-            check(ffi::av_hwframe_get_buffer(self.frames, frame.as_mut_ptr(), 0))?;
+            check(ffi::av_hwframe_get_buffer(
+                self.frames,
+                frame.as_mut_ptr(),
+                0,
+            ))?;
             let raw = (*frame.as_ptr()).data[0] as *mut std::ffi::c_void;
             let index = (*frame.as_ptr()).data[1] as usize as u32;
             // A borrowed pointer owned by the frame; `cloned` adds our own reference.

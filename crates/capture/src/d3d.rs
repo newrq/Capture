@@ -1,5 +1,6 @@
 //! The D3D11 device shared by capture, colour conversion and the hardware encoder.
 
+use std::sync::OnceLock;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
@@ -10,7 +11,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx};
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows_core::Interface;
 
@@ -35,6 +37,16 @@ unsafe impl Sync for Gpu {}
 /// Prepares the calling thread for COM and WinRT calls (multithreaded apartment).
 /// Safe to call more than once; a thread already in another apartment keeps it.
 pub fn init_thread() {
+    // WGC finishes closing a session on system threads after `Close`. If the last thread of the
+    // multithreaded apartment ends meanwhile, Windows tears the apartment down under those
+    // callbacks and the process crashes. Holding the apartment for the whole run prevents it.
+    static MTA: OnceLock<()> = OnceLock::new();
+    MTA.get_or_init(|| {
+        // SAFETY: plain COM call; the cookie is never released, so the apartment stays.
+        if let Err(err) = unsafe { CoIncrementMTAUsage() } {
+            tracing::warn!(error = %err, "cannot keep the COM apartment alive");
+        }
+    });
     // SAFETY: plain COM init for the current thread. It is never undone: capture threads live as
     // long as the engine, and an extra init on an initialized thread only returns S_FALSE.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };

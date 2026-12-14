@@ -90,3 +90,16 @@ pub struct EngineConfig {
 pub(crate) const MIX_BITRATE: usize = 192_000;
 pub(crate) const GAME_BITRATE: usize = 160_000;
 pub(crate) const MIC_BITRATE: usize = 96_000;
+
+/// Whether going from `old` to `new` needs a new engine (and so a new, empty buffer).
+/// Everything else is applied live with [`Engine::update`].
+pub fn needs_restart(old: &EngineConfig, new: &EngineConfig) -> bool {
+    old.source != new.source
+        || old.encoder != new.encoder
+        || old.fps != new.fps
+        || old.bitrate != new.bitrate
+        || old.buffer_dir != new.buffer_dir
+        || old.audio.system_device != new.audio.system_device
+        || old.audio.mic_enabled != new.audio.mic_enabled
+        || old.audio.mic_device != new.audio.mic_device
+}

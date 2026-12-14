@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE};
-use windows_core::BOOL;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -18,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
 };
+use windows_core::BOOL;
 use windows_core::PWSTR;
 
 use crate::icon::{Icon, window_icon};
@@ -252,7 +252,12 @@ fn window_exe(hwnd: HWND) -> Option<String> {
     let mut len = buf.len() as u32;
     // SAFETY: `buf` and `len` describe a valid buffer; `process` is open.
     let result = unsafe {
-        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
     };
     // SAFETY: the handle was opened above and is not used after this.
     let _ = unsafe { CloseHandle(process) };

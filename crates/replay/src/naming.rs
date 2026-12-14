@@ -16,7 +16,9 @@ pub fn unique_path(
     let free = |path: &Path| {
         !path.exists()
             && !taken.iter().any(|t| t == path)
-            && !path.with_file_name(format!("{}.part", file_name(path))).exists()
+            && !path
+                .with_file_name(format!("{}.part", file_name(path)))
+                .exists()
     };
     let first = dir.join(format!("{prefix} {stamp}.{extension}"));
     if free(&first) {
@@ -57,11 +59,21 @@ mod tests {
         let first = unique_path(dir.path(), "Clip", "mp4", at(), &[]);
         std::fs::write(&first, b"x").unwrap();
         let second = unique_path(dir.path(), "Clip", "mp4", at(), &[]);
-        assert_eq!(second.file_name().unwrap(), "Clip 2026-12-14 15-30-12 (2).mp4");
+        assert_eq!(
+            second.file_name().unwrap(),
+            "Clip 2026-12-14 15-30-12 (2).mp4"
+        );
         // A save still writing its .part file, and one only reserved, also count.
-        std::fs::write(dir.path().join("Clip 2026-12-14 15-30-12 (2).mp4.part"), b"x").unwrap();
+        std::fs::write(
+            dir.path().join("Clip 2026-12-14 15-30-12 (2).mp4.part"),
+            b"x",
+        )
+        .unwrap();
         let reserved = dir.path().join("Clip 2026-12-14 15-30-12 (3).mp4");
         let fourth = unique_path(dir.path(), "Clip", "mp4", at(), &[reserved]);
-        assert_eq!(fourth.file_name().unwrap(), "Clip 2026-12-14 15-30-12 (4).mp4");
+        assert_eq!(
+            fourth.file_name().unwrap(),
+            "Clip 2026-12-14 15-30-12 (4).mp4"
+        );
     }
 }

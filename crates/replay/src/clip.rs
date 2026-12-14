@@ -188,13 +188,20 @@ mod tests {
             title,
             default: false,
         };
-        vec![info(Rational(1, 10), "video"), info(Rational(1, 1000), "audio")]
+        vec![
+            info(Rational(1, 10), "video"),
+            info(Rational(1, 1000), "audio"),
+        ]
     }
 
     #[test]
     fn clip_starts_at_the_first_keyframe() {
         let streams = fake_streams();
-        let lead = vec![record(0, 15, false), record(1, 1900, true), record(1, 2100, true)];
+        let lead = vec![
+            record(0, 15, false),
+            record(1, 1900, true),
+            record(1, 2100, true),
+        ];
         let records = vec![
             record(0, 20, true),
             record(1, 2200, true),
@@ -235,23 +242,23 @@ mod tests {
             },
         )
         .unwrap();
-        let mut audio: Vec<AudioEncoder> = (0..3).map(|_| AudioEncoder::new(128_000).unwrap()).collect();
+        let mut audio: Vec<AudioEncoder> = (0..3)
+            .map(|_| AudioEncoder::new(128_000).unwrap())
+            .collect();
         let mut ring = Ring::new(dir.path(), 60, video.time_base()).unwrap();
         let block = vec![0.1f32; FRAME_SAMPLES * 2];
         let mut written = Vec::new();
+        let mut blocks = 0i64;
         for pts in 0..90i64 {
             video.encode(&frame, pts).unwrap();
             video.receive(&mut |p| written.push((0u8, p)));
             // 48000 / 30 = 1600 samples per frame; audio blocks follow the same clock.
-            while (written.iter().filter(|(s, _)| *s == 1).count() as i64 + 1)
-                * FRAME_SAMPLES as i64
-                <= pts * 1600
-            {
-                let n = written.iter().filter(|(s, _)| *s == 1).count() as i64;
+            while (blocks + 1) * FRAME_SAMPLES as i64 <= pts * 1600 {
                 for (i, enc) in audio.iter_mut().enumerate() {
-                    enc.encode(&block, n * FRAME_SAMPLES as i64).unwrap();
+                    enc.encode(&block, blocks * FRAME_SAMPLES as i64).unwrap();
                     enc.receive(&mut |p| written.push((i as u8 + 1, p)));
                 }
+                blocks += 1;
             }
             for (stream, packet) in written.drain(..) {
                 ring.write(stream, &packet).unwrap();
@@ -288,7 +295,10 @@ mod tests {
                 ]
             );
             let duration = input.duration() as f64 / f64::from(ffi::AV_TIME_BASE);
-            assert!((2.5..=3.2).contains(&duration), "{container:?} duration {duration}");
+            assert!(
+                (2.5..=3.2).contains(&duration),
+                "{container:?} duration {duration}"
+            );
             let info = media::probe(&out).unwrap();
             assert_eq!((info.width, info.height), (640, 360));
             assert!(!part_path(&out).exists());

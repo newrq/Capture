@@ -104,7 +104,12 @@ impl Session {
             tracing::debug!(error = %err, "cannot hide the capture border");
         }
         session.StartCapture()?;
-        tracing::info!(?target, width = size.Width, height = size.Height, "capture started");
+        tracing::info!(
+            ?target,
+            width = size.Width,
+            height = size.Height,
+            "capture started"
+        );
         Ok(Self {
             shared,
             pool,
@@ -265,6 +270,21 @@ mod tests {
         assert_eq!((frame.width, frame.height), (primary.width, primary.height));
         assert_eq!(session.size(), (primary.width, primary.height));
         assert!(!session.is_closed());
+    }
+
+    #[test]
+    fn a_session_thread_can_end() {
+        // When the only COM thread ended, Windows tore the apartment down under WGC's
+        // background callbacks and the process crashed a moment later.
+        std::thread::spawn(|| {
+            init_thread();
+            let gpu = Arc::new(Gpu::new().unwrap());
+            let session = Session::start(gpu, &Target::Monitor(None)).unwrap();
+            session.wait_frame(Duration::from_secs(3)).unwrap();
+        })
+        .join()
+        .unwrap();
+        std::thread::sleep(Duration::from_secs(2));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! The audio thread: game sound and microphone into three AAC tracks (mix, game, microphone).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use audio::mixer::{CHANNELS, Mixer, position};
@@ -22,7 +22,26 @@ const POLL: Duration = Duration::from_millis(10);
 /// A lost device (unplugged, driver restart) is opened again this often.
 const REOPEN_EVERY: Duration = Duration::from_secs(2);
 
+/// Sound settings that change without restarting the engine.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LiveAudio {
+    pub system_gain: f32,
+    pub mic_gain: f32,
+    pub noise: audio::NoiseConfig,
+}
+
+impl LiveAudio {
+    pub fn of(config: &AudioConfig) -> Self {
+        Self {
+            system_gain: config.system_gain,
+            mic_gain: config.mic_gain,
+            noise: config.noise,
+        }
+    }
+}
+
 pub(crate) struct AudioJob {
+    pub live: Arc<Mutex<LiveAudio>>,
     pub config: AudioConfig,
     pub origin: i64,
     pub stop: Arc<AtomicBool>,
@@ -98,16 +117,24 @@ fn run_inner(job: AudioJob) -> Result<(), ReplayError> {
     let mut mic = config
         .mic_enabled
         .then(|| Input::new(config.mic_device.clone(), Source::Microphone));
-    let mut denoiser = Denoiser::new(config.noise);
+    let mut live = LiveAudio::of(config);
+    let mut denoiser = Denoiser::new(live.noise);
     let mut mixer = Mixer::new();
-    mixer.game_gain = config.system_gain;
-    mixer.mic_gain = config.mic_gain;
+    mixer.game_gain = live.system_gain;
+    mixer.mic_gain = live.mic_gain;
     let mut mono = Vec::with_capacity(4_800);
     let mut stereo = [0.0f32; FRAME * CHANNELS];
 
     let origin = job.origin;
     let stamp = |qpc: i64| position(qpc - origin);
     while !job.stop.load(Ordering::Relaxed) {
+        let current = *job.live.lock().unwrap_or_else(PoisonError::into_inner);
+        if current != live {
+            live = current;
+            mixer.game_gain = live.system_gain;
+            mixer.mic_gain = live.mic_gain;
+            denoiser.set_config(live.noise);
+        }
         game.read(&mut |samples, qpc| mixer.push_game(samples, stamp(qpc)));
         if let Some(mic) = mic.as_mut() {
             mono.clear();

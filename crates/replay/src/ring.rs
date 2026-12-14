@@ -86,6 +86,7 @@ impl Ring {
                 self.rotate(time)?;
             }
         }
+        let tb = f64::from(self.video_time_base);
         // Packets before the first keyframe cannot be played; they are dropped.
         let Some((writer, info)) = self.current.as_mut() else {
             return Ok(());
@@ -93,7 +94,7 @@ impl Ring {
         writer.write(stream, packet)?;
         if stream == VIDEO_STREAM {
             let pts = packet.pts().unwrap_or(0) + packet.duration().max(1);
-            info.end = info.end.max(self.seconds_of(pts));
+            info.end = info.end.max(pts as f64 * tb);
         }
         Ok(())
     }
@@ -115,6 +116,11 @@ impl Ring {
             lead: first.checked_sub(1).map(|i| list[i].path.clone()),
             _pin: Pin(Arc::clone(&self.pins)),
         }))
+    }
+
+    /// Changes the buffer length; extra segments go at the next rotation.
+    pub fn set_keep(&mut self, keep_seconds: u32) {
+        self.keep = f64::from(keep_seconds);
     }
 
     /// Seconds of video in the ring.
@@ -182,10 +188,6 @@ impl Ring {
     }
 
     fn seconds(&self, pts: i64) -> f64 {
-        self.seconds_of(pts)
-    }
-
-    fn seconds_of(&self, pts: i64) -> f64 {
         pts as f64 * f64::from(self.video_time_base)
     }
 }
@@ -223,7 +225,8 @@ mod tests {
     /// Writes `seconds` of 10 fps video with a keyframe every second.
     fn fill(ring: &mut Ring, from: i64, seconds: i64) {
         for pts in from * 10..(from + seconds) * 10 {
-            ring.write(VIDEO_STREAM, &video(pts, pts % 10 == 0)).unwrap();
+            ring.write(VIDEO_STREAM, &video(pts, pts % 10 == 0))
+                .unwrap();
             ring.write(1, &video(pts, true)).unwrap();
         }
     }
@@ -253,7 +256,10 @@ mod tests {
         let first = read_segment(&snap.segments[0]).unwrap();
         assert!(first[0].key && first[0].pts == 250);
         // The newest segment is still being written but already readable.
-        assert_eq!(read_segment(snap.segments.last().unwrap()).unwrap().len(), 20);
+        assert_eq!(
+            read_segment(snap.segments.last().unwrap()).unwrap().len(),
+            20
+        );
     }
 
     #[test]

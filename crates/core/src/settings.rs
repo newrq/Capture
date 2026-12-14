@@ -102,6 +102,17 @@ pub enum CaptureSource {
     Window,
 }
 
+/// Which window "one window" records.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowChoice {
+    /// The fullscreen window in front (a game); the primary monitor while there is none.
+    #[default]
+    ActiveGame,
+    /// A program window, found again by its executable and title.
+    Specific { exe: String, title: String },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Codec {
@@ -138,6 +149,9 @@ pub struct CaptureSettings {
     pub buffer_enabled: bool,
     pub buffer_seconds: u32,
     pub source: CaptureSource,
+    /// Monitor device name (`\\.\DISPLAY1`); `None` is the primary monitor.
+    pub monitor: Option<String>,
+    pub window: WindowChoice,
     pub codec: Codec,
     pub fps: u16,
     pub quality: Quality,
@@ -150,6 +164,8 @@ impl Default for CaptureSettings {
             buffer_enabled: true,
             buffer_seconds: 120,
             source: CaptureSource::Monitor,
+            monitor: None,
+            window: WindowChoice::ActiveGame,
             codec: Codec::H264,
             fps: 60,
             quality: Quality::High,
@@ -374,6 +390,11 @@ mod tests {
         settings.capture.buffer_seconds = 900;
         settings.hotkeys.save_clip = "Ctrl+Shift+S".into();
         settings.storage.screenshot_format = ImageFormat::Jpg;
+        settings.capture.monitor = Some(r"\\.\DISPLAY2".into());
+        settings.capture.window = WindowChoice::Specific {
+            exe: "game.exe".into(),
+            title: "Game".into(),
+        };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);
         assert!(!path.with_extension("toml.tmp").exists());
@@ -387,6 +408,8 @@ mod tests {
         let loaded = Settings::load(&path).unwrap();
         assert_eq!(loaded.capture.fps, 144);
         assert_eq!(loaded.capture.buffer_seconds, 120);
+        assert_eq!(loaded.capture.window, WindowChoice::ActiveGame);
+        assert_eq!(loaded.capture.monitor, None);
         assert_eq!(loaded.audio, AudioSettings::default());
     }
 

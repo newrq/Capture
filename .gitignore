@@ -135,3 +135,6 @@ $RECYCLE.BIN/
 .directory
 .Trash-*
 .nfs*
+
+# Landing page lives in its own repository
+/KuroWeb/

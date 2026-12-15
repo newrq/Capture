@@ -46,6 +46,7 @@ Done:
 - Regular recording that runs alongside the replay buffer. The file is written so that a crash of the game or the PC loses at most the last second, and Kuroclip puts it back in the library on the next start.
 - A tray icon with a menu, closing to the tray, Windows notifications, autostart with Windows and a single running instance
 - An installer (Inno Setup) that needs no administrator rights
+- English and Russian interface. By default it follows the Windows language; you can switch it in the settings.
 
 Planned:
 

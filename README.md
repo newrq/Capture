@@ -54,8 +54,6 @@ Planned:
 
 ## Getting started
 
-There are no release builds yet, so for now you build Kuroclip from source.
-
 ### Prerequisites
 
 - Windows 10 (1903 or later) or Windows 11, 64-bit

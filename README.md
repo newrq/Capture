@@ -1,30 +1,30 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ffd1dc,100:ff8fab&height=200&section=header&text=Capture&fontSize=72&fontColor=ffffff&fontAlignY=38&animation=fadeIn&desc=Saves%20the%20last%20minutes%20of%20your%20screen&descSize=18&descAlignY=58" alt="Capture" width="100%" />
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:ffd1dc,100:ff8fab&height=200&section=header&text=Kuroclip&fontSize=72&fontColor=ffffff&fontAlignY=38&animation=fadeIn&desc=Saves%20the%20last%20minutes%20of%20your%20screen&descSize=18&descAlignY=58" alt="Kuroclip" width="100%" />
 
 [![Windows](https://img.shields.io/badge/Windows%2010%20%7C%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white)](#getting-started)
 [![Rust](https://img.shields.io/badge/Rust%201.85+-000000?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?style=for-the-badge&logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-07405E?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 
-[![Version](https://img.shields.io/badge/version-1.0.0--rc.1-ff8fab?style=for-the-badge)](#roadmap)
+[![Version](https://img.shields.io/badge/version-1.0.0--rc.1-ff8fab?style=for-the-badge)](https://github.com/newrq/Capture/releases)
 [![License](https://img.shields.io/badge/license-GPL--3.0-ff8fab?style=for-the-badge)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-ff8fab?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/howoka)
 [![Last commit](https://img.shields.io/github/last-commit/newrq/Capture?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Capture/commits/main)
 [![Stars](https://img.shields.io/github/stars/newrq/Capture?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Capture/stargazers)
 
-[Features](#features) • [Getting started](#getting-started) • [Usage](#usage) • [Roadmap](#roadmap) • [Built with](#built-with)
+[Features](#features) • [Getting started](#getting-started) • [Usage](#usage) • [Built with](#built-with)
 
 </div>
 
-<img src=".github/assets/mascot.webp" align="right" width="220" alt="Capture mascot: a chibi girl with cat ears and a camera" />
+<img src=".github/assets/mascot.webp" align="right" width="220" alt="Yoru, the Kuroclip mascot: a chibi girl with cat ears and a camera" />
 
-Capture is a Windows app that records your screen in the background. Press a hotkey and the last few minutes become a clip. It also takes screenshots, and keeps everything in a library with its own player.
+Kuroclip is a Windows app that records your screen in the background. Press a hotkey and the last few minutes become a clip. It also takes screenshots, and keeps everything in a library with its own player.
 
 It doesn't inject anything into game processes. The screen is captured through Windows Graphics Capture.
 
 > [!WARNING]
-> Capture is at 1.0.0-rc.1, close to its first release. Everything below works, but there is no published installer yet, and so far it's only been tested on an NVIDIA GPU.
+> Kuroclip is at 1.0.0-rc.1, close to its first release. Everything below works, but there is no published installer yet, and so far it's only been tested on an NVIDIA GPU.
 
 ## Features
 
@@ -33,17 +33,17 @@ Done:
 - A replay buffer that keeps the last 30 seconds to 60 minutes of your screen on disk. The video is already encoded, so saving a clip just copies it into a file and is almost instant.
 - Capture of a whole monitor, one window, or whatever fullscreen game is in front
 - Hardware encoding on NVIDIA, AMD and Intel GPUs. Frames stay in video memory on their way to the encoder; without a hardware encoder it falls back to the CPU (OpenH264).
-- Three audio tracks in every clip: game and mic mixed together, game only, and mic only. Other players play the mix; in Capture you can set game and mic volume separately.
+- Three audio tracks in every clip: game and mic mixed together, game only, and mic only. Other players play the mix; in Kuroclip you can set game and mic volume separately.
 - Noise suppression for the microphone (RNNoise) with strength, a voice gate and a mic check that lets you hear yourself
 - Global hotkeys for saving a clip and taking a screenshot that work while a game has focus, with a short sound when a clip is saved
 - A player with speed from 0.25× to 2×, frame stepping and separate game and mic volume
 - Trimming. By default it doesn't re-encode and is accurate to one second; a frame-accurate mode re-encodes. You can save a copy or replace the original, which goes to the Recycle Bin.
-- Export for Discord: Capture picks the bitrate, resolution and frame rate so the file fits the upload limit (20 MB, 50 MB, 1 GB or your own), mixes game and mic into one track and puts the file on the clipboard, so Ctrl+V in Discord attaches it.
+- Export for Discord: Kuroclip picks the bitrate, resolution and frame rate so the file fits the upload limit (20 MB, 50 MB, 1 GB or your own), mixes game and mic into one track and puts the file on the clipboard, so Ctrl+V in Discord attaches it.
 - A library of clips and screenshots with favorites, tags, search, filters and sorting
 - Hover previews in the library, with or without sound
 - Settings for devices, folders, codec, frame rate, quality, buffer length, hotkeys and a disk space limit with a cleanup window
 - Deleted files go to the Recycle Bin, with an undo button
-- Regular recording that runs alongside the replay buffer. The file is written so that a crash of the game or the PC loses at most the last second, and Capture puts it back in the library on the next start.
+- Regular recording that runs alongside the replay buffer. The file is written so that a crash of the game or the PC loses at most the last second, and Kuroclip puts it back in the library on the next start.
 - A tray icon with a menu, closing to the tray, Windows notifications, autostart with Windows and a single running instance
 - An installer (Inno Setup) that needs no administrator rights
 
@@ -54,7 +54,7 @@ Planned:
 
 ## Getting started
 
-There are no release builds yet, so for now you build Capture from source.
+There are no release builds yet, so for now you build Kuroclip from source.
 
 ### Prerequisites
 
@@ -80,7 +80,7 @@ There are no release builds yet, so for now you build Capture from source.
    ```
 
 > [!NOTE]
-> The build copies the FFmpeg DLLs next to `capture.exe`, so you don't need to add anything to `PATH`.
+> The build copies the FFmpeg DLLs next to `kuroclip.exe`, so you don't need to add anything to `PATH`.
 
 ### Build the installer
 
@@ -90,11 +90,11 @@ With [Inno Setup 6](https://jrsoftware.org/isinfo.php) installed, run:
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
-It builds a release, puts the program, the FFmpeg DLLs and the license files into `dist\Capture` and writes `dist\Capture-<version>-setup.exe`. The installer works per user, without administrator rights. Only an installed (release) build adds itself to autostart; debug builds and runs with `--data-dir` never do.
+It builds a release, puts the program, the FFmpeg DLLs and the license files into `dist\Kuroclip` and writes `dist\Kuroclip-<version>-setup.exe`. The installer works per user, without administrator rights. Only an installed (release) build adds itself to autostart; debug builds and runs with `--data-dir` never do.
 
 ## Usage
 
-Clips and screenshots live in `Videos\Capture` and `Videos\Capture\Screenshots` by default. You can change both folders in the settings. Capture watches these folders, so files you copy there show up in the library on their own.
+Clips and screenshots live in `Videos\Kuroclip` and `Videos\Kuroclip\Screenshots` by default. You can change both folders in the settings. Kuroclip watches these folders, so files you copy there show up in the library on their own.
 
 The replay buffer starts with the app. Its length, the capture source and the video quality are under Settings → Recording.
 
@@ -117,17 +117,6 @@ In the player:
 | `F` | Full screen |
 | `Esc` | Back to the library |
 
-## Roadmap
-
-- [x] 0.1 App skeleton: window, settings screen, config, logs
-- [x] 0.2 Clip library
-- [x] 0.3 Settings: audio devices, folders, format, hotkeys, disk limit
-- [x] 0.4 Player, trimming, Discord export
-- [x] 0.5 Capture engine and replay buffer
-- [x] 0.6 Regular recording
-- [x] 0.7 Tray, autostart, single instance
-- [ ] 1.0 Installer and first release (the installer is ready; testing on different GPUs and games is left)
-
 ## Built with
 
 <p align="center">
@@ -141,8 +130,12 @@ In the player:
 - SQLite for the library index
 - The [Onest](https://github.com/googlefonts/onest) font, under the SIL Open Font License
 
-The mascot artwork and the app icon are not covered by the GPL. All rights to them are reserved.
+The mascot artwork (Yoru) and the app icon are not covered by the GPL. All rights to them are reserved.
+
+<div align="center">
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Q3L02CDR5A)
+
+</div>
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:ff8fab,100:ffd1dc&height=110&section=footer" alt="" width="100%" />

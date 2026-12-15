@@ -24,7 +24,7 @@ Kuroclip is a Windows app that records your screen in the background. Press a ho
 It doesn't inject anything into game processes. The screen is captured through Windows Graphics Capture or DXGI Desktop Duplication.
 
 > [!NOTE]
-> You can [download Kuroclip](#download) ready to use, as an installer or a portable build. So far it's only been tested on an NVIDIA GPU.
+> You can [download Kuroclip](#download) ready to use, as an installer or a portable build.
 
 ## Features
 

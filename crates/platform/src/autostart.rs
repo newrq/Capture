@@ -151,30 +151,30 @@ mod tests {
     /// Uses its own key, never the real Run key.
     #[test]
     fn values_round_trip() {
-        let subkey = format!(r"Software\CaptureTests\autostart-{}", std::process::id());
+        let subkey = format!(r"Software\KuroclipTests\autostart-{}", std::process::id());
         assert_eq!(read_value(&subkey, "App").unwrap(), None);
-        write_value(&subkey, "App", r#""C:\Программы\capture.exe" --minimized"#).unwrap();
+        write_value(&subkey, "App", r#""C:\Программы\kuroclip.exe" --minimized"#).unwrap();
         assert_eq!(
             read_value(&subkey, "App").unwrap().as_deref(),
-            Some(r#""C:\Программы\capture.exe" --minimized"#)
+            Some(r#""C:\Программы\kuroclip.exe" --minimized"#)
         );
         delete_value(&subkey, "App").unwrap();
         delete_value(&subkey, "App").unwrap();
         assert_eq!(read_value(&subkey, "App").unwrap(), None);
         delete_key(&subkey);
-        delete_key(r"Software\CaptureTests");
+        delete_key(r"Software\KuroclipTests");
     }
 
     #[test]
     fn command_line_quotes_the_path() {
-        let exe = Path::new(r"C:\Program Files\Capture\capture.exe");
+        let exe = Path::new(r"C:\Program Files\Kuroclip\kuroclip.exe");
         assert_eq!(
             autostart_line(exe, "--minimized"),
-            r#""C:\Program Files\Capture\capture.exe" --minimized"#
+            r#""C:\Program Files\Kuroclip\kuroclip.exe" --minimized"#
         );
         assert_eq!(
             autostart_line(exe, ""),
-            r#""C:\Program Files\Capture\capture.exe""#
+            r#""C:\Program Files\Kuroclip\kuroclip.exe""#
         );
     }
 }

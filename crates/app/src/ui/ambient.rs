@@ -1,17 +1,24 @@
-//! Soft background glow behind the glass panels. It takes the colors of the active clip.
+//! Window background: an optional picture and a soft glow that takes the colors of the
+//! active clip.
 
 use iced::mouse;
-use iced::widget::canvas::{self, Cache, Fill, Frame, Geometry, Path, fill};
+use iced::widget::canvas::{self, Cache, Fill, Frame, Geometry, Image, Path, fill};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector};
 
+use super::backdrop::{self, Shown};
 use super::theme::{INK, alpha};
 
 /// Rings per blob. Each ring is a separate annulus, so rounding errors do not pile up.
 const RINGS: usize = 64;
+/// Darkening over the picture, so text on the glass panels stays readable.
+const SCRIM: f32 = 0.35;
+/// The glow is weaker over a picture: it only tints it.
+const GLOW_OVER_PICTURE: f32 = 0.6;
 
 pub struct Ambient<'a> {
     pub cache: &'a Cache,
     pub colors: [Color; 2],
+    pub backdrop: Option<Shown<'a>>,
 }
 
 impl<Message> canvas::Program<Message> for Ambient<'_> {
@@ -28,9 +35,7 @@ impl<Message> canvas::Program<Message> for Ambient<'_> {
         let geometry = self.cache.draw(renderer, bounds.size(), |frame| {
             let window = frame.size();
             // The window background is painted by iced under the canvas.
-            for (center, radius, color, peak) in blobs(window) {
-                blob(frame, center, radius, self.colors[color], peak);
-            }
+            layers(frame, window, Vector::ZERO, self.colors, self.backdrop, 1.0);
         });
         vec![geometry]
     }
@@ -47,22 +52,59 @@ pub fn blobs(window: Size) -> [(Point, f32, usize, f32); 3] {
     ]
 }
 
-/// Paints the window background and its glow into `frame`, as seen from `origin` (the frame's
-/// top-left corner in window coordinates), at the given opacity.
-pub fn paint(frame: &mut Frame, window: Size, origin: Vector, colors: [Color; 2], opacity: f32) {
+/// Paints the window background, picture and glow into `frame`, as seen from `origin` (the
+/// frame's top-left corner in window coordinates), at the given opacity.
+pub fn paint(
+    frame: &mut Frame,
+    window: Size,
+    origin: Vector,
+    colors: [Color; 2],
+    backdrop: Option<Shown<'_>>,
+    opacity: f32,
+) {
     let size = frame.size();
     frame.fill_rectangle(Point::ORIGIN, size, alpha(INK, opacity));
+    layers(frame, window, origin, colors, backdrop, opacity);
+}
+
+/// Everything above the plain window color: the picture with its scrim, then the glow.
+fn layers(
+    frame: &mut Frame,
+    window: Size,
+    origin: Vector,
+    colors: [Color; 2],
+    backdrop: Option<Shown<'_>>,
+    opacity: f32,
+) {
+    let mut glow = 1.0;
+    if let Some(Shown {
+        picture,
+        opacity: strength,
+    }) = backdrop
+    {
+        let place = backdrop::cover(picture.size, window, picture.focus);
+        frame.draw_image(
+            Rectangle::new(place.position() - origin, place.size()),
+            Image::new(picture.handle.clone()).opacity(strength * opacity),
+        );
+        // A fainter picture needs less darkening and lets more glow through.
+        frame.fill_rectangle(
+            Point::ORIGIN,
+            frame.size(),
+            alpha(INK, SCRIM * strength * opacity),
+        );
+        glow = 1.0 - (1.0 - GLOW_OVER_PICTURE) * strength;
+    }
     for (center, radius, color, peak) in blobs(window) {
         blob(
             frame,
             center - origin,
             radius,
             colors[color],
-            peak * opacity,
+            peak * glow * opacity,
         );
     }
 }
-
 /// Radial glow made of concentric rings; opacity falls off linearly to the edge.
 fn blob(frame: &mut Frame, center: Point, radius: f32, color: Color, peak: f32) {
     let step = radius / RINGS as f32;

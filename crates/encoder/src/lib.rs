@@ -1,4 +1,4 @@
-//! Encoders for Capture.
+//! Encoders for Kuroclip.
 //!
 //! Video: captured BGRA textures are converted to NV12 on the GPU (D3D11 video processor) and
 //! handed to NVENC / AMF / QSV as D3D11 frames, so pictures never leave video memory. When an

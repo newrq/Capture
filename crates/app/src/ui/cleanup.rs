@@ -103,7 +103,7 @@ pub fn view<'a>(app: &'a App, cleanup: &'a Cleanup, t: f32) -> Element<'a, Messa
     let count = chosen.len();
 
     let body: Element<'a, Message> = if items.is_empty() {
-        text(strings::CLEAN_EMPTY)
+        text(strings::clean_empty())
             .size(12)
             .color(DIM.fade(t))
             .into()
@@ -120,7 +120,7 @@ pub fn view<'a>(app: &'a App, cleanup: &'a Cleanup, t: f32) -> Element<'a, Messa
 
     let buttons = row![
         space().width(Length::Fill),
-        button(text(strings::CANCEL).font(theme::font(Weight::Medium)))
+        button(text(strings::cancel()).font(theme::font(Weight::Medium)))
             .height(40)
             .padding([10, 18])
             .style(fade_status(theme::outline, t))
@@ -135,14 +135,14 @@ pub fn view<'a>(app: &'a App, cleanup: &'a Cleanup, t: f32) -> Element<'a, Messa
 
     let panel = container(
         column![
-            text(strings::CLEAN_TITLE).size(22),
+            text(strings::clean_title()).size(22),
             text(strings::clean_summary(
                 total_size(items),
                 app.settings.storage.limit_gb,
                 freed
             ))
             .color(SOFT.fade(t)),
-            text(strings::CLEAN_HINT).size(12).color(DIM.fade(t)),
+            text(strings::clean_hint()).size(12).color(DIM.fade(t)),
             body,
             buttons,
         ]

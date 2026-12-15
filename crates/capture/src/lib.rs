@@ -1,4 +1,4 @@
-//! Screen capture for Capture: Windows Graphics Capture of a monitor or a window.
+//! Screen capture for Kuroclip: Windows Graphics Capture of a monitor or a window.
 //!
 //! Frames stay on the GPU: one D3D11 device ([`Gpu`]) is shared by capture and the encoder.
 

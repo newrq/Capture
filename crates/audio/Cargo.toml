@@ -1,6 +1,6 @@
 [package]
 name = "audio"
-description = "Audio for Capture: WASAPI devices and capture, noise suppression, mixing"
+description = "Audio for Kuroclip: WASAPI devices and capture, noise suppression, mixing"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

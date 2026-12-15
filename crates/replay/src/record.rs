@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use capture_core::settings::Container;
 use ffmpeg_next::{Dictionary, Packet, Rational, ffi, format};
+use kuroclip_core::settings::Container;
 
 use crate::ReplayError;
 use crate::clip::{StreamInfo, muxer};

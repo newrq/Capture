@@ -17,7 +17,7 @@ pub fn view<'a>(app: &'a App, item: &'a Item) -> Element<'a, Message> {
     let back = button(
         row![
             icon(icons::ARROW_LEFT, 16.0, theme::WHITE),
-            text(strings::BACK).font(theme::font(Weight::Medium))
+            text(strings::back()).font(theme::font(Weight::Medium))
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -54,12 +54,12 @@ pub fn view<'a>(app: &'a App, item: &'a Item) -> Element<'a, Message> {
         back,
         title,
         space().width(Length::Fill),
-        action(strings::COPY, Message::CopyFile(item.id)),
+        action(strings::copy(), Message::CopyFile(item.id)),
         action(
-            strings::SHOW_IN_EXPLORER,
+            strings::show_in_explorer(),
             Message::RevealInExplorer(item.id)
         ),
-        action(strings::DELETE, Message::AskDelete(item.id)),
+        action(strings::delete(), Message::AskDelete(item.id)),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -84,19 +84,19 @@ pub fn view<'a>(app: &'a App, item: &'a Item) -> Element<'a, Message> {
 }
 
 fn confirm_bar(item: &Item) -> Element<'_, Message> {
-    let to_trash = button(text(strings::TO_TRASH).font(theme::font(Weight::Semibold)))
+    let to_trash = button(text(strings::to_trash()).font(theme::font(Weight::Semibold)))
         .height(40)
         .padding([10, 16])
         .style(theme::primary)
         .on_press(Message::ConfirmDelete(item.id));
-    let cancel = button(text(strings::CANCEL))
+    let cancel = button(text(strings::cancel()))
         .height(40)
         .padding([10, 16])
         .style(theme::outline)
         .on_press(Message::CancelDelete);
     container(
         row![
-            text(strings::ASK_TRASH).color(SOFT),
+            text(strings::ask_trash()).color(SOFT),
             space().width(Length::Fill),
             to_trash,
             cancel

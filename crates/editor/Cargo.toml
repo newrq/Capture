@@ -1,6 +1,6 @@
 [package]
 name = "editor"
-description = "Clip editing for Capture: trimming and the Discord export"
+description = "Clip editing for Kuroclip: trimming and the Discord export"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

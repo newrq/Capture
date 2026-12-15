@@ -115,14 +115,14 @@ fn status_card(app: &App) -> Element<'_, Message> {
     let side = if capture.buffer_enabled {
         strings::overlay_buffer(capture.buffer_seconds)
     } else {
-        strings::OVERLAY_BUFFER_OFF.to_owned()
+        strings::overlay_buffer_off().to_owned()
     };
     let status = row![
         dot,
         text(if recording.is_some() {
-            strings::OVERLAY_RECORDING
+            strings::overlay_recording()
         } else {
-            strings::OVERLAY_IDLE
+            strings::overlay_idle()
         })
         .size(15)
         .font(theme::font(Weight::Medium)),
@@ -168,9 +168,9 @@ fn status_card(app: &App) -> Element<'_, Message> {
                     if recording.is_some() { WHITE } else { INK },
                 ),
                 text(if recording.is_some() {
-                    strings::OVERLAY_STOP
+                    strings::overlay_stop()
                 } else {
-                    strings::OVERLAY_START
+                    strings::overlay_start()
                 })
                 .font(theme::font(Weight::Medium)),
                 key_badge(
@@ -206,16 +206,16 @@ fn status_card(app: &App) -> Element<'_, Message> {
     let buffer_on = capture.buffer_enabled;
     let flash = app.overlay.flash_at(app.now);
     let save_sub = match (buffer_on, flash) {
-        (false, _) => strings::OVERLAY_NO_BUFFER.to_owned(),
+        (false, _) => strings::overlay_no_buffer().to_owned(),
         (true, Some(Flash::Clip)) => strings::overlay_last(capture.buffer_seconds),
         (true, _) => app.hotkey(Hotkey::SaveClip).to_owned(),
     };
     let save = action(
         icons::RESET,
         if flash == Some(Flash::Clip) {
-            strings::OVERLAY_SAVED
+            strings::overlay_saved()
         } else {
-            strings::OVERLAY_SAVE_CLIP
+            strings::overlay_save_clip()
         },
         save_sub,
         flash == Some(Flash::Clip),
@@ -224,9 +224,9 @@ fn status_card(app: &App) -> Element<'_, Message> {
     let shot = action(
         icons::CAMERA,
         if flash == Some(Flash::Screenshot) {
-            strings::OVERLAY_SHOT_SAVED
+            strings::overlay_shot_saved()
         } else {
-            strings::OVERLAY_SCREENSHOT
+            strings::overlay_screenshot()
         },
         app.hotkey(Hotkey::Screenshot).to_owned(),
         flash == Some(Flash::Screenshot),
@@ -307,7 +307,7 @@ fn action<'a>(
 fn buffer(app: &App) -> Element<'_, Message> {
     let capture = &app.settings.capture;
     let on = capture.buffer_enabled;
-    let mut lengths: Vec<u32> = capture_core::settings::BUFFER_PRESETS.to_vec();
+    let mut lengths: Vec<u32> = kuroclip_core::settings::BUFFER_PRESETS.to_vec();
     if !lengths.contains(&capture.buffer_seconds) {
         lengths.push(capture.buffer_seconds);
     }
@@ -331,7 +331,7 @@ fn buffer(app: &App) -> Element<'_, Message> {
     });
     column![
         row![
-            text(strings::OVERLAY_BUFFER)
+            text(strings::overlay_buffer_title())
                 .size(15)
                 .font(theme::font(Weight::Medium)),
             Space::new().width(Length::Fill),
@@ -391,12 +391,12 @@ fn source(app: &App) -> Element<'_, Message> {
         )
     };
     column![
-        section_title(strings::OVERLAY_SOURCE),
+        section_title(strings::overlay_source()),
         pick,
         note(if recording {
-            strings::OVERLAY_SOURCE_LOCKED
+            strings::overlay_source_locked()
         } else {
-            strings::OVERLAY_SOURCE_NOTE
+            strings::overlay_source_note()
         }),
     ]
     .spacing(8)
@@ -455,15 +455,15 @@ fn microphone(app: &App) -> Element<'_, Message> {
         super::super::recorder::meter_level(app.overlay.mic_level)
     };
     column![
-        section_title(strings::OVERLAY_MIC),
+        section_title(strings::overlay_mic()),
         row![container(list).width(Length::Fill), mute]
             .spacing(8)
             .align_y(Alignment::Center),
         meter(level, 8.0),
         note(if muted {
-            strings::OVERLAY_MIC_OFF
+            strings::overlay_mic_off()
         } else {
-            strings::OVERLAY_MIC_NOTE
+            strings::overlay_mic_note()
         }),
     ]
     .spacing(8)
@@ -480,7 +480,7 @@ fn storage(app: &App) -> Element<'_, Message> {
     let mut col = column![
         row![
             icon(icons::DRIVE, 16.0, SOFT),
-            text(strings::OVERLAY_CLIPS).font(theme::font(Weight::Medium)),
+            text(strings::overlay_clips()).font(theme::font(Weight::Medium)),
             Space::new().width(Length::Fill),
             text(strings::overlay_storage(used, limit))
                 .size(13)
@@ -508,7 +508,7 @@ fn open_app<'a>() -> Element<'a, Message> {
     button(
         container(
             row![
-                text(strings::OVERLAY_OPEN_APP).font(theme::font(Weight::Medium)),
+                text(strings::overlay_open_app()).font(theme::font(Weight::Medium)),
                 icon(icons::ARROW_UP_RIGHT, 14.0, WHITE),
             ]
             .spacing(8)

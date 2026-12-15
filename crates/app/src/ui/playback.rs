@@ -309,7 +309,7 @@ impl App {
                     if let Some(err) = &screen.status.error {
                         tracing::warn!(error = %err, "player error");
                         screen.player = None;
-                        self.show_toast(strings::PLAYER_FAILED.to_owned(), None, now);
+                        self.show_toast(strings::player_failed().to_owned(), None, now);
                     }
                 }
             }
@@ -429,17 +429,17 @@ impl App {
                             screen.trim = None;
                             screen.open_player();
                             let strip = strip_task(screen.path.clone());
-                            self.show_toast(strings::TRIMMED.to_owned(), None, now);
+                            self.show_toast(strings::trimmed().to_owned(), None, now);
                             return strip;
                         }
-                        self.show_toast(strings::TRIMMED.to_owned(), None, now);
+                        self.show_toast(strings::trimmed().to_owned(), None, now);
                     }
                     Err(err) => {
                         tracing::warn!(error = %err, "trim failed");
                         if replace && screen.player.is_none() {
                             screen.open_player();
                         }
-                        self.show_toast(strings::TRIM_FAILED.to_owned(), None, now);
+                        self.show_toast(strings::trim_failed().to_owned(), None, now);
                     }
                 }
             }
@@ -481,7 +481,7 @@ impl App {
                         screen.export = ExportState::Idle;
                         if err != "cancelled" {
                             tracing::warn!(error = %err, "export failed");
-                            self.show_toast(strings::EXPORT_FAILED.to_owned(), None, now);
+                            self.show_toast(strings::export_failed().to_owned(), None, now);
                         }
                     }
                 }
@@ -678,7 +678,7 @@ fn run_export(
     cancel: &AtomicBool,
 ) -> Result<(PathBuf, u64), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let target = unique_sibling(dir, &stem(source), strings::EXPORT_SUFFIX, "mp4");
+    let target = unique_sibling(dir, &stem(source), strings::export_suffix(), "mp4");
     let ctl = editor::Job {
         progress: &|p| progress.store(p.to_bits(), Ordering::Relaxed),
         cancel,
@@ -737,7 +737,7 @@ fn trimmed_name(source: &Path, replace: bool) -> PathBuf {
     let suffix = if replace {
         "trim-tmp"
     } else {
-        strings::TRIM_SUFFIX
+        strings::trim_suffix()
     };
     unique_sibling(dir, &stem(source), suffix, &ext)
 }
@@ -803,11 +803,10 @@ fn header<'a>(screen: &'a Screen, item: Option<&'a Item>) -> Element<'a, Message
     }
     if let Some(info) = &screen.status.info {
         facts.push(strings::clock(info.duration));
-        facts.push(format!(
-            "{}×{}, {} кадров/с",
+        facts.push(strings::video_info(
             info.width,
             info.height,
-            info.fps.round() as u32
+            info.fps.round() as u32,
         ));
     }
     if let Some(item) = item {
@@ -821,7 +820,7 @@ fn header<'a>(screen: &'a Screen, item: Option<&'a Item>) -> Element<'a, Message
     let discord = button(
         row![
             icon(icons::SEND, 16.0, theme::INK),
-            text(strings::FOR_DISCORD).font(theme::font(Weight::Semibold))
+            text(strings::for_discord()).font(theme::font(Weight::Semibold))
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -833,7 +832,7 @@ fn header<'a>(screen: &'a Screen, item: Option<&'a Item>) -> Element<'a, Message
     let explorer = button(
         row![
             icon(icons::FOLDER, 16.0, theme::WHITE),
-            text(strings::SHOW_IN_EXPLORER).font(theme::font(Weight::Medium))
+            text(strings::show_in_explorer()).font(theme::font(Weight::Medium))
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -934,7 +933,7 @@ fn controls(screen: &Screen) -> Element<'_, Message> {
                 16.0,
                 if trimmed { theme::WHITE } else { MUTED }
             ),
-            text(strings::LOOP_PART).font(theme::font(Weight::Medium))
+            text(strings::loop_part()).font(theme::font(Weight::Medium))
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -983,7 +982,7 @@ fn controls(screen: &Screen) -> Element<'_, Message> {
 fn side_panel<'a>(screen: &'a Screen, item: Option<&'a Item>) -> Element<'a, Message> {
     let track = |label: &'static str, which: Track, volume: Volume| -> Element<'a, Message> {
         let value = if volume.muted {
-            strings::MUTED.to_owned()
+            strings::muted().to_owned()
         } else {
             format!("{}%", volume.level)
         };
@@ -1022,19 +1021,19 @@ fn side_panel<'a>(screen: &'a Screen, item: Option<&'a Item>) -> Element<'a, Mes
         .spacing(8)
         .into()
     };
-    let mut sound = column![text(strings::SOUND).font(theme::font(Weight::Semibold))].spacing(14);
+    let mut sound = column![text(strings::sound()).font(theme::font(Weight::Semibold))].spacing(14);
     match screen.layout() {
         Layout::GameMic { .. } => {
             sound = sound
-                .push(track(strings::TRACK_GAME, Track::Game, screen.game))
-                .push(track(strings::TRACK_MIC, Track::Mic, screen.mic));
+                .push(track(strings::track_game(), Track::Game, screen.game))
+                .push(track(strings::track_mic(), Track::Mic, screen.mic));
         }
         Layout::Single(_) => {
-            sound = sound.push(track(strings::TRACK_ONLY, Track::Game, screen.game))
+            sound = sound.push(track(strings::track_only(), Track::Game, screen.game))
         }
         Layout::NoAudio => {}
     }
-    sound = sound.push(caption(strings::TRACKS_HINT));
+    sound = sound.push(caption(strings::tracks_hint()));
 
     let speeds = row(SPEEDS.iter().map(|&s| {
         button(
@@ -1053,16 +1052,16 @@ fn side_panel<'a>(screen: &'a Screen, item: Option<&'a Item>) -> Element<'a, Mes
     }))
     .spacing(6);
     let speed = column![
-        text(strings::SPEED).font(theme::font(Weight::Semibold)),
+        text(strings::speed()).font(theme::font(Weight::Semibold)),
         speeds
     ]
     .spacing(12);
 
     let mut about =
-        column![text(strings::ABOUT_CLIP).font(theme::font(Weight::Semibold))].spacing(10);
+        column![text(strings::about_clip()).font(theme::font(Weight::Semibold))].spacing(10);
     if let Some(item) = item {
         about = about.push(if item.description.trim().is_empty() {
-            text(strings::NO_DESCRIPTION).color(MUTED)
+            text(strings::no_description()).color(MUTED)
         } else {
             text(item.description.as_str()).color(SOFT)
         });
@@ -1111,7 +1110,7 @@ fn trim_panel(screen: &Screen) -> Element<'_, Message> {
             .center_x(22)
             .center_y(22)
             .style(theme::check_box(screen.precise)),
-            text(strings::PRECISE).color(SOFT),
+            text(strings::precise()).color(SOFT),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
@@ -1120,12 +1119,12 @@ fn trim_panel(screen: &Screen) -> Element<'_, Message> {
     .style(theme::float_icon)
     .on_press(Message::Playback(Msg::Precise));
     let top = row![
-        text(strings::TRIM).font(theme::font(Weight::Semibold)),
+        text(strings::trim()).font(theme::font(Weight::Semibold)),
         text(strings::selection_line(a, b)).size(13).color(DIM),
         space().width(Length::Fill),
         precise,
-        help(strings::PRECISE_TIP),
-        button(text(strings::RESET).font(theme::font(Weight::Medium)))
+        help(strings::precise_tip()),
+        button(text(strings::reset()).font(theme::font(Weight::Medium)))
             .height(40)
             .padding([10, 16])
             .style(theme::outline)
@@ -1134,7 +1133,7 @@ fn trim_panel(screen: &Screen) -> Element<'_, Message> {
                     .trimmed()
                     .then_some(Message::Playback(Msg::ResetTrim))
             ),
-        button(text(strings::CUT).font(theme::font(Weight::Semibold)))
+        button(text(strings::cut()).font(theme::font(Weight::Semibold)))
             .height(40)
             .padding([10, 18])
             .style(theme::primary)
@@ -1183,7 +1182,7 @@ fn trim_panel(screen: &Screen) -> Element<'_, Message> {
     if screen.trimming
         && let Some(job) = &screen.job
     {
-        content = content.push(progress_line(strings::TRIMMING, job.progress()));
+        content = content.push(progress_line(strings::trimming(), job.progress()));
     }
     container(content)
         .padding([14, 18])
@@ -1389,7 +1388,7 @@ fn option_button<'a>(
 }
 
 fn cancel_button<'a>(msg: Message, t: f32) -> Element<'a, Message> {
-    button(text(strings::CANCEL).font(theme::font(Weight::Medium)))
+    button(text(strings::cancel()).font(theme::font(Weight::Medium)))
         .height(40)
         .padding([10, 18])
         .style(fade_status(theme::outline, t))
@@ -1401,26 +1400,26 @@ fn trim_modal(screen: &Screen, t: f32) -> Element<'_, Message> {
     let (a, b) = screen.range();
     let idle = screen.job.is_none();
     let mut body = column![
-        text(strings::SAVE_TRIMMED)
+        text(strings::save_trimmed())
             .size(22)
             .font(theme::font(Weight::Light)),
         text(strings::selection_line(a, b)).color(DIM.fade(t)),
         option_button(
-            strings::SAVE_COPY,
-            strings::SAVE_COPY_HINT,
+            strings::save_copy(),
+            strings::save_copy_hint(),
             idle.then_some(Message::Playback(Msg::Trim { replace: false })),
             t,
         ),
         option_button(
-            strings::REPLACE_ORIGINAL,
-            strings::REPLACE_ORIGINAL_HINT,
+            strings::replace_original(),
+            strings::replace_original_hint(),
             idle.then_some(Message::Playback(Msg::Trim { replace: true })),
             t,
         ),
     ]
     .spacing(14);
     if let Some(job) = &screen.job {
-        body = body.push(progress_line(strings::TRIMMING, job.progress()));
+        body = body.push(progress_line(strings::trimming(), job.progress()));
     } else {
         body = body.push(row![
             space().width(Length::Fill),
@@ -1432,14 +1431,14 @@ fn trim_modal(screen: &Screen, t: f32) -> Element<'_, Message> {
 
 fn delete_modal(screen: &Screen, t: f32) -> Element<'_, Message> {
     column![
-        text(strings::ASK_TRASH)
+        text(strings::ask_trash())
             .size(22)
             .font(theme::font(Weight::Light)),
-        text(strings::ASK_TRASH_HINT).color(DIM.fade(t)),
+        text(strings::ask_trash_hint()).color(DIM.fade(t)),
         row![
             space().width(Length::Fill),
             cancel_button(Message::Playback(Msg::CloseModal), t),
-            button(text(strings::TO_TRASH).font(theme::font(Weight::Semibold)))
+            button(text(strings::to_trash()).font(theme::font(Weight::Semibold)))
                 .height(40)
                 .padding([10, 18])
                 .style(fade_status(theme::primary, t))
@@ -1452,27 +1451,27 @@ fn delete_modal(screen: &Screen, t: f32) -> Element<'_, Message> {
 }
 
 fn discord_modal<'a>(screen: &'a Screen, t: f32) -> Element<'a, Message> {
-    let title = text(strings::EXPORT_TITLE)
+    let title = text(strings::export_title())
         .size(22)
         .font(theme::font(Weight::Light));
     match &screen.export {
         ExportState::Done { copied, .. } => {
             let done = if *copied {
-                strings::EXPORT_DONE_CLIPBOARD
+                strings::export_done_clipboard()
             } else {
-                strings::EXPORT_DONE
+                strings::export_done()
             };
             return column![
                 title,
                 text(done).color(SOFT.fade(t)),
                 row![
                     space().width(Length::Fill),
-                    button(text(strings::SHOW_IN_FOLDER).font(theme::font(Weight::Medium)))
+                    button(text(strings::show_in_folder()).font(theme::font(Weight::Medium)))
                         .height(40)
                         .padding([10, 18])
                         .style(fade_status(theme::outline, t))
                         .on_press(Message::Playback(Msg::ShowExported)),
-                    button(text(strings::CLOSE).font(theme::font(Weight::Semibold)))
+                    button(text(strings::close()).font(theme::font(Weight::Semibold)))
                         .height(40)
                         .padding([10, 18])
                         .style(fade_status(theme::primary, t))
@@ -1487,7 +1486,7 @@ fn discord_modal<'a>(screen: &'a Screen, t: f32) -> Element<'a, Message> {
             let progress = screen.job.as_ref().map_or(0.0, Job::progress);
             return column![
                 title,
-                progress_line(strings::EXPORTING, progress),
+                progress_line(strings::exporting(), progress),
                 row![
                     space().width(Length::Fill),
                     cancel_button(Message::Playback(Msg::ExportCancel), t)
@@ -1516,7 +1515,7 @@ fn discord_modal<'a>(screen: &'a Screen, t: f32) -> Element<'a, Message> {
         })
         .chain(std::iter::once(
             button(
-                container(text(strings::OWN_LIMIT).font(theme::font(Weight::Medium)))
+                container(text(strings::own_limit()).font(theme::font(Weight::Medium)))
                     .center_x(Length::Fill),
             )
             .width(Length::Fill)
@@ -1535,8 +1534,12 @@ fn discord_modal<'a>(screen: &'a Screen, t: f32) -> Element<'a, Message> {
     } else {
         screen.limit
     };
-    let mut body =
-        column![title, text(strings::SIZE_LIMIT).color(SOFT.fade(t)), limits].spacing(12);
+    let mut body = column![
+        title,
+        text(strings::size_limit()).color(SOFT.fade(t)),
+        limits
+    ]
+    .spacing(12);
     if screen.own_limit {
         body = body.push(
             row![
@@ -1545,7 +1548,7 @@ fn discord_modal<'a>(screen: &'a Screen, t: f32) -> Element<'a, Message> {
                     .width(100)
                     .padding([9, 12])
                     .style(fade_status(theme::field_input, t)),
-                text(strings::MEGABYTES).color(SOFT.fade(t)),
+                text(strings::megabytes()).color(SOFT.fade(t)),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -1562,16 +1565,16 @@ fn discord_modal<'a>(screen: &'a Screen, t: f32) -> Element<'a, Message> {
             .on_press_maybe(enabled.then_some(Message::Playback(Msg::ExportWhole(whole))))
     };
     body = body
-        .push(text(strings::WHAT_TO_EXPORT).color(SOFT.fade(t)))
+        .push(text(strings::what_to_export()).color(SOFT.fade(t)))
         .push(
             row![
-                scope(strings::EXPORT_PART, false, trimmed),
-                scope(strings::EXPORT_WHOLE, true, true)
+                scope(strings::export_part(), false, trimmed),
+                scope(strings::export_whole(), true, true)
             ]
             .spacing(6),
         );
     if screen.layout().has_mic() {
-        body = body.push(faded_caption(t, strings::EXPORT_MIX_HINT));
+        body = body.push(faded_caption(t, strings::export_mix_hint()));
     }
     if let Some(info) = &screen.status.info {
         let seconds = if screen.whole {
@@ -1610,7 +1613,7 @@ fn discord_modal<'a>(screen: &'a Screen, t: f32) -> Element<'a, Message> {
         row![
             space().width(Length::Fill),
             cancel_button(Message::Playback(Msg::CloseModal), t),
-            button(text(strings::EXPORT).font(theme::font(Weight::Semibold)))
+            button(text(strings::export()).font(theme::font(Weight::Semibold)))
                 .height(40)
                 .padding([10, 18])
                 .style(fade_status(theme::primary, t))
@@ -1625,7 +1628,7 @@ fn discord_modal<'a>(screen: &'a Screen, t: f32) -> Element<'a, Message> {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use capture_core::{AppPaths, Settings};
+    use kuroclip_core::{AppPaths, Settings};
 
     use super::*;
 
@@ -1647,7 +1650,7 @@ mod tests {
             hidden: false,
         };
         let launch = super::super::Launch {
-            instance_key: "Capture.test".into(),
+            instance_key: "Kuroclip.test".into(),
             manage_autostart: false,
         };
         let (mut app, _) = App::boot(
@@ -1787,11 +1790,11 @@ mod tests {
         let src = dir.path().join("Clip.mp4");
         std::fs::write(&src, b"x").unwrap();
         let copy = trimmed_name(&src, false);
-        assert_eq!(copy.file_name().unwrap(), "Clip (обрезка).mp4");
+        assert_eq!(copy.file_name().unwrap(), "Clip (trimmed).mp4");
         std::fs::write(&copy, b"x").unwrap();
         assert_eq!(
             trimmed_name(&src, false).file_name().unwrap(),
-            "Clip (обрезка 2).mp4"
+            "Clip (trimmed 2).mp4"
         );
         assert_eq!(
             trimmed_name(&src, true).file_name().unwrap(),
@@ -1823,7 +1826,7 @@ mod job_tests {
             end: 3.0,
         };
         let trimmed = run_trim(&clip, range, false, false, &progress, &cancel).unwrap();
-        assert_eq!(trimmed.file_name().unwrap(), "Clip (обрезка).mp4");
+        assert_eq!(trimmed.file_name().unwrap(), "Clip (trimmed).mp4");
         assert!(clip.exists() && trimmed.exists());
         assert!(f32::from_bits(progress.load(Ordering::Relaxed)) > 0.5);
 

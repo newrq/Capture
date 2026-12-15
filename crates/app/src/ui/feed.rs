@@ -2,10 +2,10 @@
 
 use std::hash::{Hash, Hasher};
 
-use capture_core::{AppPaths, Settings};
 use iced::Color;
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
+use kuroclip_core::{AppPaths, Settings};
 use library::{Config, Event, Item, ItemId, ScanRoots};
 
 use super::Message;

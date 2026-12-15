@@ -1,10 +1,12 @@
-//! Where Capture keeps its files on disk.
+//! Where Kuroclip keeps its files on disk.
 
 use std::path::{Path, PathBuf};
 
 use directories::{BaseDirs, UserDirs};
 
-const APP_DIR: &str = "Capture";
+const APP_DIR: &str = "Kuroclip";
+/// The folder name from before the app was renamed to Kuroclip.
+const LEGACY_APP_DIR: &str = "Capture";
 
 /// Folders used by the app itself (settings, logs, caches).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +44,22 @@ impl AppPaths {
     }
 }
 
-/// Default root for clips and screenshots: `Videos\Capture`, or the current folder as a last resort.
+/// Moves the folder the app used under its old name (`Capture`) to `dir`, so settings, the
+/// library index and caches carry over after the rename. Does nothing when `dir` already
+/// exists or there is no old folder next to it. Returns whether a folder was moved.
+pub fn adopt_legacy_dir(dir: &Path) -> std::io::Result<bool> {
+    let Some(parent) = dir.parent() else {
+        return Ok(false);
+    };
+    let old = parent.join(LEGACY_APP_DIR);
+    if dir.exists() || !old.is_dir() {
+        return Ok(false);
+    }
+    std::fs::rename(&old, dir)?;
+    Ok(true)
+}
+
+/// Default root for clips and screenshots: `Videos\Kuroclip`, or the current folder as a last resort.
 pub fn default_media_root() -> PathBuf {
     UserDirs::new()
         .and_then(|dirs| dirs.video_dir().map(Path::to_path_buf))
@@ -53,7 +70,7 @@ pub fn default_media_root() -> PathBuf {
 /// Checks that files can be created in `dir` (creating the folder if needed).
 pub fn check_writable(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let probe = dir.join(format!(".capture-write-test-{}", std::process::id()));
+    let probe = dir.join(format!(".kuroclip-write-test-{}", std::process::id()));
     std::fs::write(&probe, b"")?;
     std::fs::remove_file(&probe)
 }
@@ -72,6 +89,30 @@ mod tests {
     #[test]
     fn media_root_ends_with_app_folder() {
         assert!(default_media_root().ends_with(APP_DIR));
+    }
+
+    #[test]
+    fn legacy_folder_moves_to_the_new_name() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join(LEGACY_APP_DIR);
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("config.toml"), b"x").unwrap();
+        let new = root.path().join(APP_DIR);
+        assert!(adopt_legacy_dir(&new).unwrap());
+        assert!(new.join("config.toml").is_file());
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn existing_new_folder_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join(LEGACY_APP_DIR);
+        let new = root.path().join(APP_DIR);
+        std::fs::create_dir(&old).unwrap();
+        std::fs::create_dir(&new).unwrap();
+        assert!(!adopt_legacy_dir(&new).unwrap());
+        assert!(old.is_dir(), "the old folder is not touched");
+        assert!(!adopt_legacy_dir(&root.path().join("none").join(APP_DIR)).unwrap());
     }
 
     #[test]

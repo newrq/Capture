@@ -2,6 +2,7 @@
 
 mod ambient;
 mod anim;
+mod backdrop;
 mod cleanup;
 mod devices;
 mod drawer;
@@ -24,6 +25,7 @@ mod targets;
 mod theme;
 mod toast;
 mod transition;
+mod updates;
 mod veil;
 mod video;
 mod viewer;
@@ -33,11 +35,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub use capture_core::settings::Hotkey;
-use capture_core::settings::{
-    CaptureSource, Codec, Container, ImageFormat, Quality, StorageSettings,
-};
-use capture_core::{AppPaths, Settings};
 use iced::keyboard::{self, Key, key::Named};
 use iced::mouse::Interaction;
 use iced::time::{self, Instant};
@@ -45,6 +42,11 @@ use iced::widget::canvas::{self, Cache};
 use iced::widget::{column, container, mouse_area, row, space, stack};
 use iced::window::{self, Direction};
 use iced::{Animation, Color, Element, Length, Padding, Size, Subscription, Task, Vector};
+pub use kuroclip_core::settings::Hotkey;
+use kuroclip_core::settings::{
+    CaptureSource, Codec, Container, ImageFormat, Language, Quality, StorageSettings,
+};
+use kuroclip_core::{AppPaths, Settings};
 
 use ::library::{Command, Item, ItemId, LibraryHandle};
 
@@ -93,6 +95,23 @@ impl StartView {
 
 /// Command-line switch for starting in the tray (the autostart command uses it).
 pub const MINIMIZED_ARG: &str = "--minimized";
+
+/// The autostart entry name from before the app was renamed to Kuroclip.
+const LEGACY_AUTOSTART: &str = "Capture";
+
+/// Removes the autostart entry the app wrote under its old name, if it still points at it.
+fn drop_legacy_autostart() {
+    let Ok(Some(command)) = platform::autostart_command(LEGACY_AUTOSTART) else {
+        return;
+    };
+    if !command.to_lowercase().contains("capture.exe") {
+        return;
+    }
+    match platform::set_autostart(LEGACY_AUTOSTART, None) {
+        Ok(()) => tracing::info!("removed the autostart entry of the old app name"),
+        Err(err) => tracing::warn!(error = %err, "old autostart entry not removed"),
+    }
+}
 
 /// How this copy of the app was started.
 #[derive(Debug, Clone)]
@@ -224,10 +243,10 @@ impl SortOrder {
 impl std::fmt::Display for SortOrder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Newest => strings::SORT_NEW,
-            Self::Oldest => strings::SORT_OLD,
-            Self::Size => strings::SORT_SIZE,
-            Self::Duration => strings::SORT_DURATION,
+            Self::Newest => strings::sort_new(),
+            Self::Oldest => strings::sort_old(),
+            Self::Size => strings::sort_size(),
+            Self::Duration => strings::sort_duration(),
         })
     }
 }
@@ -247,6 +266,7 @@ pub enum Toggle {
     PreviewSound,
     OverlayRec,
     OverlayToasts,
+    Background,
 }
 
 impl Toggle {
@@ -264,6 +284,7 @@ impl Toggle {
             Self::PreviewSound => &mut s.general.preview_sound,
             Self::OverlayRec => &mut s.general.overlay_rec,
             Self::OverlayToasts => &mut s.general.overlay_toasts,
+            Self::Background => &mut s.general.background,
         }
     }
 
@@ -281,6 +302,7 @@ impl Toggle {
             Self::PreviewSound => s.general.preview_sound,
             Self::OverlayRec => s.general.overlay_rec,
             Self::OverlayToasts => s.general.overlay_toasts,
+            Self::Background => s.general.background,
         }
     }
 }
@@ -355,6 +377,7 @@ pub enum AnimKey {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    UpdateApp(updates::Event),
     /// Something that happened in one window: the main window handles it as before,
     /// overlay windows have their own handling (an Esc there never closes the player).
     InWindow(window::Id, Box<Message>),
@@ -435,6 +458,15 @@ pub enum Message {
     PickFolder(Folder),
     FolderPicked(Folder, Option<PathBuf>),
     FolderChecked(Folder, PathBuf, Result<(), String>),
+    PickBackground,
+    BackgroundPicked(Option<PathBuf>),
+    /// A picked file decoded (or not); only then it becomes the setting.
+    BackgroundChecked(PathBuf, Result<backdrop::Backdrop, String>),
+    ResetBackground,
+    BackgroundOpacity(u8),
+    Language(Language),
+    /// The picture the settings ask for, decoded.
+    BackgroundLoaded(Option<PathBuf>, Result<backdrop::Backdrop, String>),
     BufferDisk(Option<platform::DiskInfo>),
     Devices(audio::Devices),
     MicDevice(devices::Choice),
@@ -460,7 +492,7 @@ pub enum Message {
     RefreshTargets,
     Targets(Vec<capture::MonitorInfo>, Vec<capture::WindowInfo>),
     Monitor(targets::MonitorChoice),
-    PickWindow(capture_core::settings::WindowChoice),
+    PickWindow(kuroclip_core::settings::WindowChoice),
     MicLevels,
     Playback(playback::Msg),
     /// Hover preview: start it after a short wait, then show its new pictures.
@@ -488,6 +520,7 @@ pub struct RecordingState {
 }
 
 pub struct App {
+    updates: updates::State,
     paths: AppPaths,
     settings: Settings,
     dirty: bool,
@@ -533,6 +566,8 @@ pub struct App {
     glow_to: [Color; 2],
     glow: Animation<bool>,
     ambient: Cache,
+    /// The decoded background picture; `None` while it loads or when it is off.
+    backdrop: Option<backdrop::Backdrop>,
 
     custom_length: bool,
     custom_minutes: String,
@@ -599,10 +634,15 @@ impl App {
         launch: Launch,
     ) -> (Self, Task<Message>) {
         anim::set_reduced_motion(!platform::animations_enabled());
+        strings::set_language(strings::resolve(
+            settings.general.language,
+            platform::windows_is_russian(),
+        ));
         let glow = [theme::MUTED, theme::SOFT];
         let seconds = settings.capture.buffer_seconds;
-        let custom_length = !capture_core::settings::BUFFER_PRESETS.contains(&seconds);
+        let custom_length = !kuroclip_core::settings::BUFFER_PRESETS.contains(&seconds);
         let mut app = Self {
+            updates: updates::State::default(),
             paths,
             dirty: false,
             saving: false,
@@ -646,13 +686,14 @@ impl App {
             glow_to: glow,
             glow: anim::transition(true),
             ambient: Cache::new(),
+            backdrop: None,
             custom_length,
             custom_minutes: (seconds / 60).max(1).to_string(),
             listening: None,
             key_issues: HashMap::new(),
             devices: None,
             encoders: None,
-            codec_tip: strings::CODEC_TIP.to_owned(),
+            codec_tip: strings::codec_tip_default().to_owned(),
             buffer_disk: None,
             cleanup: None,
             cleanup_open: false,
@@ -698,11 +739,13 @@ impl App {
             |found| Message::RecordingsRecovered(found.unwrap_or_default()),
         );
         let boot = Task::batch([
+            updates::check(),
             opened.then(window::size).map(Message::WindowResized),
             Task::perform(background(media::probe_encoders), Message::Encoders),
             buffer_disk,
             recover,
             app.sync_autostart(),
+            app.load_backdrop(),
             open,
         ]);
         (app, boot)
@@ -760,6 +803,7 @@ impl App {
                 } else {
                     None
                 };
+                drop_legacy_autostart();
                 match platform::autostart_command(strings::APP_NAME) {
                     Ok(current) if current == command => {}
                     Ok(_) | Err(_) => {
@@ -793,7 +837,7 @@ impl App {
             if let Some(tray) = self.recorder.tray()
                 && !self.settings.general.tray_hint_shown
             {
-                tray.notify(strings::APP_NAME, strings::TRAY_HIDDEN);
+                tray.notify(strings::APP_NAME, strings::tray_hidden());
                 self.change(|s| s.general.tray_hint_shown = true);
                 self.flush_settings_now();
             }
@@ -839,6 +883,7 @@ impl App {
         let now = Instant::now();
         self.now = now;
         match message {
+            Message::UpdateApp(event) => return self.update_app(event),
             Message::InWindow(id, inner) => {
                 if self.is_main(id) {
                     if matches!(*inner, Message::Overlay(overlay::Msg::Escape)) {
@@ -1084,10 +1129,10 @@ impl App {
             }
             Message::Copied(result) => {
                 let text = match result {
-                    Ok(()) => strings::COPIED,
+                    Ok(()) => strings::copied(),
                     Err(err) => {
                         tracing::warn!(error = %err, "cannot copy file to the clipboard");
-                        strings::COPY_FAILED
+                        strings::copy_failed()
                     }
                 };
                 self.show_toast(text.to_owned(), None, now);
@@ -1106,7 +1151,7 @@ impl App {
                 }
                 match &event {
                     ::library::Event::RestoreFailed(..) => {
-                        self.show_toast(strings::RESTORE_FAILED.to_owned(), None, now);
+                        self.show_toast(strings::restore_failed().to_owned(), None, now);
                     }
                     ::library::Event::TrashFailed(id, _) => {
                         if self.leaving.failed(*id) {
@@ -1117,7 +1162,7 @@ impl App {
                         if ours {
                             self.finish_batch(now);
                         } else {
-                            self.show_toast(strings::TRASH_FAILED.to_owned(), None, now);
+                            self.show_toast(strings::trash_failed().to_owned(), None, now);
                         }
                     }
                     _ => {}
@@ -1197,6 +1242,9 @@ impl App {
                 if toggle == Toggle::Autostart {
                     return self.sync_autostart();
                 }
+                if toggle == Toggle::Background {
+                    return self.load_backdrop();
+                }
                 if toggle == Toggle::PreviewSound
                     && let Some(preview) = &self.preview
                 {
@@ -1238,7 +1286,7 @@ impl App {
                 let probe = path.clone();
                 return Task::perform(
                     background(move || {
-                        capture_core::paths::check_writable(&probe).map_err(|e| e.to_string())
+                        kuroclip_core::paths::check_writable(&probe).map_err(|e| e.to_string())
                     }),
                     move |result| {
                         let result = result.unwrap_or_else(|| Err("check did not run".into()));
@@ -1247,6 +1295,54 @@ impl App {
                 );
             }
             Message::FolderPicked(_, None) | Message::Ignore => {}
+            Message::PickBackground => {
+                let current = self.settings.general.background_image.clone();
+                return Task::perform(pick_image(current), Message::BackgroundPicked);
+            }
+            Message::BackgroundPicked(Some(path)) => {
+                let probe = path.clone();
+                return Task::perform(
+                    background(move || backdrop::load(Some(&probe))),
+                    move |result| {
+                        let result = result.unwrap_or_else(|| Err("load did not run".into()));
+                        Message::BackgroundChecked(path.clone(), result)
+                    },
+                );
+            }
+            Message::BackgroundPicked(None) => {}
+            Message::BackgroundChecked(path, Ok(picture)) => {
+                self.settings.general.background_image = Some(path);
+                self.dirty = true;
+                self.set_backdrop(Some(picture));
+            }
+            Message::BackgroundChecked(path, Err(err)) => {
+                tracing::warn!(path = %path.display(), error = %err, "cannot open the picked background");
+                self.show_toast(strings::background_failed().to_owned(), None, now);
+            }
+            Message::BackgroundOpacity(percent) => {
+                self.settings.general.background_opacity = percent;
+                self.dirty = true;
+                self.ambient.clear();
+            }
+            Message::Language(language) => {
+                self.change(|s| s.general.language = language);
+                self.apply_language();
+            }
+            Message::ResetBackground => {
+                self.settings.general.background_image = None;
+                self.dirty = true;
+                return self.load_backdrop();
+            }
+            Message::BackgroundLoaded(wanted, Ok(picture)) => {
+                // A toggle or another pick may have changed the setting while it loaded.
+                let general = &self.settings.general;
+                if general.background && wanted == general.background_image {
+                    self.set_backdrop(Some(picture));
+                }
+            }
+            Message::BackgroundLoaded(_, Err(err)) => {
+                tracing::error!(error = %err, "cannot load the background picture");
+            }
             Message::FolderChecked(folder, path, Ok(())) => {
                 self.change(|s| *folder.field(s) = path);
                 self.send(Command::SetRoots(feed::roots(&self.settings)));
@@ -1257,7 +1353,7 @@ impl App {
             }
             Message::FolderChecked(_, path, Err(err)) => {
                 tracing::warn!(error = %err, path = %path.display(), "folder is not writable");
-                self.show_toast(strings::FOLDER_NOT_WRITABLE.to_owned(), None, now);
+                self.show_toast(strings::folder_not_writable().to_owned(), None, now);
             }
             Message::BufferDisk(info) => self.buffer_disk = info,
             Message::Devices(list) => self.devices = Some(list),
@@ -1297,11 +1393,11 @@ impl App {
             Message::ScreenshotDone(result) => match result {
                 Ok(path) => {
                     self.overlay_notice(overlay::SavedKind::Screenshot, &path, now);
-                    self.saved(strings::SCREENSHOT_SAVED, &path, now);
+                    self.saved(strings::screenshot_saved(), &path, now);
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "screenshot failed");
-                    self.show_toast(strings::SCREENSHOT_FAILED.to_owned(), None, now);
+                    self.show_toast(strings::screenshot_failed().to_owned(), None, now);
                 }
             },
             Message::RefreshTargets => return refresh_targets(),
@@ -1362,6 +1458,9 @@ impl App {
             }
             Message::Key(event) => self.capture_hotkey(event, now),
             Message::Escape => {
+                if self.updates.open {
+                    return self.update_app(updates::Event::Dismiss);
+                }
                 if self.open_menu.is_some() {
                     self.open_menu = None;
                 } else if self.cleanup_open {
@@ -1432,10 +1531,11 @@ impl App {
                 };
                 let page: Element<'_, Message> = if veil > 0.001 && !whole {
                     // Window buttons stay put: the veil starts under them.
-                    let cover = container(veil::view(colors, window, veil)).padding(Padding {
-                        top: library::WINDOW_BAR_HEIGHT,
-                        ..Padding::ZERO
-                    });
+                    let cover = container(veil::view(colors, window, self.backdrop(), veil))
+                        .padding(Padding {
+                            top: library::WINDOW_BAR_HEIGHT,
+                            ..Padding::ZERO
+                        });
                     stack![page, cover].into()
                 } else {
                     page
@@ -1447,7 +1547,7 @@ impl App {
             }
         };
         let body: Element<'_, Message> = if veil > 0.001 && whole {
-            stack![body, veil::view(colors, window, veil)].into()
+            stack![body, veil::view(colors, window, self.backdrop(), veil)].into()
         } else {
             body
         };
@@ -1455,6 +1555,7 @@ impl App {
         let background = canvas::Canvas::new(ambient::Ambient {
             cache: &self.ambient,
             colors,
+            backdrop: self.backdrop(),
         })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -1485,12 +1586,19 @@ impl App {
         {
             layers = layers.push(toast::view(toast, toast_t));
         }
+        if let Some(panel) = self.updates.panel(self.recording.is_some(), self.now) {
+            layers = layers.push(panel);
+        }
         smooth_scroll::wrap(layers.into())
     }
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = Vec::new();
-        if self.anims.is_animating(self.now)
+        if (!self.hidden
+            && self.updates.animating()
+            && self.playback.is_none()
+            && self.viewer.is_none())
+            || self.anims.is_animating(self.now)
             || self.glow.is_animating(self.now)
             || self.scene.is_animating()
             || self.tab_fx.is_animating()
@@ -1526,7 +1634,8 @@ impl App {
             subs.push(tick);
         } else if self.listening.is_some() {
             subs.push(keyboard::listen().map(Message::Key));
-        } else if self.drawer_open
+        } else if self.updates.open
+            || self.drawer_open
             || self.confirm.is_some()
             || self.viewer.is_some()
             || self.cleanup_open
@@ -1592,7 +1701,7 @@ impl App {
             Hotkey::ALL
                 .into_iter()
                 .filter_map(|key| {
-                    capture_core::hotkey::Combo::parse(self.settings.hotkeys.get(key))
+                    kuroclip_core::hotkey::Combo::parse(self.settings.hotkeys.get(key))
                         .map(|combo| (recorder::hotkey_id(key), combo))
                 })
                 .collect()
@@ -1645,9 +1754,9 @@ impl App {
             return;
         }
         let text = if self.settings.capture.buffer_enabled {
-            strings::BUFFER_STARTING
+            strings::buffer_starting()
         } else {
-            strings::BUFFER_OFF
+            strings::buffer_off()
         };
         self.show_toast(text.to_owned(), None, now);
     }
@@ -1668,7 +1777,7 @@ impl App {
                     game_hint,
                     &dir,
                     format,
-                    strings::SCREENSHOT_PREFIX,
+                    strings::screenshot_prefix(),
                 )
                 .map_err(|err| err.to_string())
             }),
@@ -1690,15 +1799,15 @@ impl App {
                 gpu_frames,
             } => tracing::info!(width, height, encoder, gpu_frames, "buffer is recording"),
             EngineEvent::WaitingForWindow => {
-                self.show_toast(strings::WAITING_WINDOW.to_owned(), None, now);
+                self.show_toast(strings::waiting_window().to_owned(), None, now);
             }
             EngineEvent::ClipSaved(path) => {
                 self.overlay_notice(overlay::SavedKind::Clip, &path, now);
-                self.saved(strings::CLIP_SAVED, &path, now);
+                self.saved(strings::clip_saved(), &path, now);
             }
             EngineEvent::ScreenshotSaved(path) => {
                 self.overlay_notice(overlay::SavedKind::Screenshot, &path, now);
-                self.saved(strings::SCREENSHOT_SAVED, &path, now);
+                self.saved(strings::screenshot_saved(), &path, now);
             }
             EngineEvent::RecordingStarted(path) => {
                 tracing::info!(path = %path.display(), "recording file opened");
@@ -1706,8 +1815,8 @@ impl App {
                     state.path = Some(path);
                 }
                 if self.settings.general.notify_on_save {
-                    self.show_toast(strings::RECORDING_STARTED.to_owned(), None, now);
-                    self.notify_windows(strings::RECORDING_STARTED);
+                    self.show_toast(strings::recording_started().to_owned(), None, now);
+                    self.notify_windows(strings::recording_started());
                 }
             }
             EngineEvent::RecordingSaved(saved) => {
@@ -1722,15 +1831,15 @@ impl App {
                 match saved {
                     Some(path) if broke => {
                         tracing::info!(path = %path.display(), "recording cut short");
-                        self.show_toast(strings::RECORDING_FAILED.to_owned(), None, now);
-                        self.notify_windows(strings::RECORDING_FAILED);
+                        self.show_toast(strings::recording_failed().to_owned(), None, now);
+                        self.notify_windows(strings::recording_failed());
                     }
                     Some(path) => {
                         self.overlay_notice(overlay::SavedKind::Recording, &path, now);
-                        self.saved(strings::RECORDING_SAVED, &path, now);
+                        self.saved(strings::recording_saved(), &path, now);
                     }
                     None if broke => {
-                        self.show_toast(strings::RECORDING_NOT_STARTED.to_owned(), None, now);
+                        self.show_toast(strings::recording_not_started().to_owned(), None, now);
                     }
                     None => {}
                 }
@@ -1745,13 +1854,13 @@ impl App {
                     return;
                 }
                 let text = match failure.kind {
-                    FailureKind::Video => strings::CAPTURE_FAILED,
-                    FailureKind::Audio => strings::AUDIO_FAILED,
-                    FailureKind::Disk => strings::BUFFER_DISK_FAILED,
-                    FailureKind::NothingToSave => strings::NOTHING_TO_SAVE,
-                    FailureKind::SaveClip => strings::CLIP_FAILED,
-                    FailureKind::Screenshot => strings::SCREENSHOT_FAILED,
-                    FailureKind::Recording => strings::RECORDING_FAILED,
+                    FailureKind::Video => strings::capture_failed(),
+                    FailureKind::Audio => strings::audio_failed(),
+                    FailureKind::Disk => strings::buffer_disk_failed(),
+                    FailureKind::NothingToSave => strings::nothing_to_save(),
+                    FailureKind::SaveClip => strings::clip_failed(),
+                    FailureKind::Screenshot => strings::screenshot_failed(),
+                    FailureKind::Recording => strings::recording_failed(),
                 };
                 self.show_toast(text.to_owned(), None, now);
             }
@@ -1760,18 +1869,21 @@ impl App {
 
     /// The record button and its hotkey: start or stop a regular recording.
     fn toggle_recording(&mut self, now: Instant) {
+        if self.updates.busy() {
+            return;
+        }
         if self.recording.is_some() {
             tracing::info!("recording stop asked");
             self.set_recording(None, now);
             return;
         }
         let Some(support) = self.encoders else {
-            self.show_toast(strings::RECORDING_WAIT.to_owned(), None, now);
+            self.show_toast(strings::recording_wait().to_owned(), None, now);
             return;
         };
         if recorder::engine_config(&self.settings, &support, true).is_none() {
             // No encoder for the chosen codec: the codec setting already says so.
-            self.show_toast(strings::RECORDING_NOT_STARTED.to_owned(), None, now);
+            self.show_toast(strings::recording_not_started().to_owned(), None, now);
             return;
         }
         tracing::info!("recording start asked");
@@ -1818,7 +1930,7 @@ impl App {
     }
 
     /// Whether another program holds `combo`; combos we registered ourselves do not count.
-    fn taken_by_others(&self, combo: &capture_core::hotkey::Combo) -> bool {
+    fn taken_by_others(&self, combo: &kuroclip_core::hotkey::Combo) -> bool {
         !self.recorder.holds(combo) && keys::taken_by_others(combo)
     }
 
@@ -1854,7 +1966,7 @@ impl App {
             == ::library::query::Usage::Over;
         if storage.limit_enabled && over && !self.limit_warned {
             self.limit_warned = true;
-            let text = strings::LIMIT_OVER.trim_end_matches('.').to_owned();
+            let text = strings::limit_over().trim_end_matches('.').to_owned();
             self.notify_windows(&text);
             self.show_toast(text, Some(toast::Action::Cleanup), now);
         }
@@ -1863,7 +1975,7 @@ impl App {
     fn finish_batch(&mut self, now: Instant) {
         if let Some(batch) = self.batch.take_if(|b| b.finished()) {
             if batch.done.is_empty() {
-                self.show_toast(strings::TRASH_FAILED.to_owned(), None, now);
+                self.show_toast(strings::trash_failed().to_owned(), None, now);
             } else {
                 let text = strings::cleaned(batch.done.len(), batch.freed);
                 self.show_toast(text, Some(toast::Action::Undo(batch.done)), now);
@@ -1902,6 +2014,28 @@ impl App {
         f(&mut self.settings);
         self.settings.sanitize();
         self.dirty = true;
+    }
+
+    /// Switches every text to the language in the settings. Views read their texts as
+    /// they draw; only the texts kept outside the views are refreshed here. File name
+    /// prefixes reach the engine with the next sync.
+    fn apply_language(&mut self) {
+        let lang = strings::resolve(
+            self.settings.general.language,
+            platform::windows_is_russian(),
+        );
+        if lang == strings::language() {
+            return;
+        }
+        tracing::info!(?lang, "interface language changed");
+        strings::set_language(lang);
+        self.codec_tip = match &self.encoders {
+            Some(support) => settings::codec_tip(support),
+            None => strings::codec_tip_default().to_owned(),
+        };
+        if let Some(tray) = self.recorder.tray() {
+            tray.set_texts(recorder::tray_texts());
+        }
     }
 
     fn apply_custom_minutes(&mut self) {
@@ -2024,6 +2158,41 @@ impl App {
             .flatten()
     }
 
+    /// The background picture to draw, if the background is on and loaded.
+    fn backdrop(&self) -> Option<backdrop::Shown<'_>> {
+        let general = &self.settings.general;
+        self.backdrop
+            .as_ref()
+            .filter(|_| general.background)
+            .map(|picture| backdrop::Shown {
+                picture,
+                opacity: f32::from(general.background_opacity) / 100.0,
+            })
+    }
+
+    fn set_backdrop(&mut self, picture: Option<backdrop::Backdrop>) {
+        self.backdrop = picture;
+        self.ambient.clear();
+    }
+
+    /// Decodes the picture the settings ask for in the background, or drops it when the
+    /// background is off.
+    fn load_backdrop(&mut self) -> Task<Message> {
+        if !self.settings.general.background {
+            self.set_backdrop(None);
+            return Task::none();
+        }
+        let path = self.settings.general.background_image.clone();
+        let wanted = path.clone();
+        Task::perform(
+            background(move || backdrop::load_or_built_in(path.as_deref())),
+            move |result| {
+                let result = result.unwrap_or_else(|| Err("load did not run".into()));
+                Message::BackgroundLoaded(wanted.clone(), result)
+            },
+        )
+    }
+
     fn glow_colors(&self) -> [Color; 2] {
         let t = self.glow.interpolate(0.0, 1.0, self.now);
         [
@@ -2057,7 +2226,7 @@ impl App {
                 .get(target)
                 .eq_ignore_ascii_case(&combo);
             // Our own current combo is fine even if a probe would call it taken.
-            let taken = |c: &capture_core::hotkey::Combo| !unchanged && self.taken_by_others(c);
+            let taken = |c: &kuroclip_core::hotkey::Combo| !unchanged && self.taken_by_others(c);
             match keys::check(&self.settings.hotkeys, target, &combo, taken) {
                 Some(issue) => {
                     self.key_issues.insert(target, issue);
@@ -2366,6 +2535,19 @@ fn picker_start(current: &std::path::Path) -> PathBuf {
         .map_or(native.clone(), std::path::Path::to_path_buf)
 }
 
+/// File dialog for a background picture; it opens next to the current one, if any.
+async fn pick_image(current: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog =
+        rfd::AsyncFileDialog::new().add_filter(strings::images(), &["png", "jpg", "jpeg", "webp"]);
+    if let Some(dir) = current.as_deref().and_then(std::path::Path::parent) {
+        dialog = dialog.set_directory(picker_start(dir));
+    }
+    dialog
+        .pick_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
 async fn pick_folder(start: PathBuf) -> Option<PathBuf> {
     rfd::AsyncFileDialog::new()
         .set_directory(picker_start(&start))
@@ -2422,9 +2604,9 @@ mod tests {
     fn shell_path_uses_backslashes() {
         assert_eq!(
             shell_path(std::path::Path::new(
-                "C:/Users/me/Videos/Capture\\Night raid.mp4"
+                "C:/Users/me/Videos/Kuroclip\\Night raid.mp4"
             )),
-            PathBuf::from(r"C:\Users\me\Videos\Capture\Night raid.mp4")
+            PathBuf::from(r"C:\Users\me\Videos\Kuroclip\Night raid.mp4")
         );
     }
 
@@ -2449,8 +2631,8 @@ mod tests {
 
     #[test]
     fn same_folder_ignores_case_and_slashes() {
-        let a = Path::new("C:/Users/Me/Videos/Capture");
-        assert!(same_folder(a, Path::new(r"c:\users\me\videos\capture\")));
+        let a = Path::new("C:/Users/Me/Videos/Kuroclip");
+        assert!(same_folder(a, Path::new(r"c:\users\me\videos\kuroclip\")));
         assert!(!same_folder(a, Path::new(r"D:\Projects")));
     }
 
@@ -2470,7 +2652,7 @@ mod tests {
     fn picker_starts_in_nearest_existing_folder() {
         let dir = std::env::temp_dir();
         let missing = PathBuf::from(dir.to_string_lossy().replace('\\', "/"))
-            .join("capture-no-such-folder")
+            .join("kuroclip-no-such-folder")
             .join(".buffer");
         assert_eq!(picker_start(&missing), shell_path(&dir));
     }
@@ -2495,7 +2677,7 @@ mod tests {
 mod window_tests {
     use super::*;
 
-    fn app(dir: &std::path::Path) -> App {
+    pub(super) fn app(dir: &std::path::Path) -> App {
         let start = StartView {
             page: Page::Library,
             tab: Tab::Sound,
@@ -2503,7 +2685,7 @@ mod window_tests {
             hidden: true,
         };
         let launch = Launch {
-            instance_key: "Capture.test".into(),
+            instance_key: "Kuroclip.test".into(),
             manage_autostart: false,
         };
         App::boot(
@@ -2562,7 +2744,7 @@ mod preview_tests {
         let mut settings = Settings::default();
         settings.general.preview_sound = false;
         let launch = Launch {
-            instance_key: "Capture.test".into(),
+            instance_key: "Kuroclip.test".into(),
             manage_autostart: false,
         };
         let (mut app, _) = App::boot(

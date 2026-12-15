@@ -1,6 +1,6 @@
 [package]
 name = "library"
-description = "Clip library for Capture: folder scan, SQLite index, thumbnails, trash"
+description = "Clip library for Kuroclip: folder scan, SQLite index, thumbnails, trash"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

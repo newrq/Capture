@@ -1,4 +1,4 @@
-//! Replay buffer for Capture.
+//! Replay buffer for Kuroclip.
 //!
 //! The [`Engine`] captures the screen and sound on its own threads, keeps the last minutes as
 //! segment files on disk ([`ring`]) and, on [`Command::SaveClip`], copies them into a clip file
@@ -18,8 +18,8 @@ mod video;
 use std::path::PathBuf;
 
 pub use audio::NoiseConfig;
-pub use capture_core::settings::{Container, ImageFormat};
 pub use engine::{Command, Engine, EngineEvent, Failure, FailureKind};
+pub use kuroclip_core::settings::{Container, ImageFormat};
 pub use record::{recording_path, recover_recordings};
 pub use shot::screenshot_once;
 

@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use capture_core::settings::Container;
 use ffmpeg_next::{Dictionary, Rational, codec, ffi, format};
+use kuroclip_core::settings::Container;
 
 use crate::ReplayError;
 use crate::ring::{Snapshot, VIDEO_STREAM};

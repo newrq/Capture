@@ -20,6 +20,8 @@ pub const VOLUME_MAX: u8 = 150;
 /// Storage limit range, in gigabytes.
 pub const LIMIT_MIN_GB: u32 = 5;
 pub const LIMIT_MAX_GB: u32 = 500;
+/// The faintest background picture, in percent; lower is the same as no picture.
+pub const BACKGROUND_OPACITY_MIN: u8 = 10;
 
 #[derive(Debug, Error)]
 pub enum SettingsError {
@@ -134,6 +136,17 @@ pub enum Quality {
 pub enum Container {
     Mp4,
     Mkv,
+}
+
+/// The interface language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    /// The Windows display language: Russian when Windows is in Russian, English otherwise.
+    #[default]
+    System,
+    English,
+    Russian,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,23 +319,31 @@ fn canonical(combo: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralSettings {
+    pub language: Language,
     pub autostart: bool,
     pub close_to_tray: bool,
     pub sound_on_save: bool,
     pub notify_on_save: bool,
     pub copy_discord_export: bool,
     pub preview_sound: bool,
-    /// The "Capture keeps running in the tray" notification was shown once.
+    /// The "Kuroclip keeps running in the tray" notification was shown once.
     pub tray_hint_shown: bool,
     /// The overlay shows "REC" over the game while recording.
     pub overlay_rec: bool,
     /// The overlay shows "Clip saved" and similar notices over the game.
     pub overlay_toasts: bool,
+    /// A picture is shown behind the main window's panels.
+    pub background: bool,
+    /// The picture chosen by the user; `None` means the built-in one.
+    pub background_image: Option<PathBuf>,
+    /// How strongly the picture shows, in percent.
+    pub background_opacity: u8,
 }
 
 impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
+            language: Language::System,
             autostart: true,
             close_to_tray: true,
             sound_on_save: true,
@@ -332,6 +353,10 @@ impl Default for GeneralSettings {
             tray_hint_shown: false,
             overlay_rec: true,
             overlay_toasts: true,
+            background: true,
+            background_image: None,
+            // The slider shows 65 % transparency.
+            background_opacity: 35,
         }
     }
 }
@@ -389,12 +414,40 @@ impl Settings {
 
         let storage = &mut self.storage;
         storage.limit_gb = storage.limit_gb.clamp(LIMIT_MIN_GB, LIMIT_MAX_GB);
+
+        let general = &mut self.general;
+        general.background_opacity = general
+            .background_opacity
+            .clamp(BACKGROUND_OPACITY_MIN, 100);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_opacity_stays_in_range() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.general.background_opacity, 35);
+        settings.general.background_opacity = 0;
+        settings.sanitize();
+        assert_eq!(settings.general.background_opacity, BACKGROUND_OPACITY_MIN);
+        settings.general.background_opacity = 200;
+        settings.sanitize();
+        assert_eq!(settings.general.background_opacity, 100);
+    }
+
+    #[test]
+    fn language_follows_system_by_default_and_round_trips() {
+        assert_eq!(Settings::default().general.language, Language::System);
+        let mut settings = Settings::default();
+        settings.general.language = Language::Russian;
+        let text = toml::to_string(&settings).unwrap();
+        assert!(text.contains("language = \"russian\""));
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.general.language, Language::Russian);
+    }
 
     #[test]
     fn overlay_is_fourth_hotkey() {

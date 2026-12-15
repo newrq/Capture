@@ -1,4 +1,4 @@
-//! Capture: screen clips for games on Windows.
+//! Kuroclip: screen clips for games on Windows.
 
 // Release builds have no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -8,10 +8,10 @@ mod logging;
 mod ui;
 
 use anyhow::{Context, Result};
-use capture_core::{AppPaths, Settings};
+use kuroclip_core::{AppPaths, Settings};
 
-/// Must match `AppMutex` in `installer/capture.iss`.
-const INSTALLER_MUTEX: &str = "CaptureAppRunning";
+/// Must match `AppMutex` in `installer/kuroclip.iss`.
+const INSTALLER_MUTEX: &str = "KuroclipAppRunning";
 
 fn main() -> Result<()> {
     // `--data-dir=PATH` keeps settings, the library index and logs in one folder (manual tests).
@@ -24,18 +24,38 @@ fn main() -> Result<()> {
         Some(root) => AppPaths::in_root(&root),
         None => AppPaths::from_system().context("Windows did not report the user folders")?,
     };
+    // The app used to be called Capture: take over its folders before anything creates new ones.
+    let adopted: Vec<_> = if test_data {
+        Vec::new()
+    } else {
+        [&paths.config_dir, &paths.local_dir]
+            .into_iter()
+            .map(|dir| (dir.clone(), kuroclip_core::adopt_legacy_dir(dir)))
+            .collect()
+    };
     let _log_guard = logging::init(&paths.logs_dir())?;
+    for (dir, result) in adopted {
+        match result {
+            Ok(true) => {
+                tracing::info!(dir = %dir.display(), "moved the folder from the old app name")
+            }
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(dir = %dir.display(), error = %err, "old app folder not moved")
+            }
+        }
+    }
 
     // One copy per data folder: a second launch shows the running window and exits.
-    let instance_key = platform::instance_key("Capture", &paths.config_dir);
+    let instance_key = platform::instance_key("Kuroclip", &paths.config_dir);
     let Some(_instance) = platform::claim_instance(&instance_key) else {
         let woke = platform::wake_running(&instance_key);
-        tracing::info!(woke, "Capture is already running");
+        tracing::info!(woke, "Kuroclip is already running");
         return Ok(());
     };
-    // A fixed name for the installer (`AppMutex`): it asks to close Capture before updating.
+    // A fixed name for the installer (`AppMutex`): it asks to close Kuroclip before updating.
     let _running = platform::claim_instance(INSTALLER_MUTEX);
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Capture starting");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Kuroclip starting");
 
     // Without FFmpeg the library still lists files, just without thumbnails and durations.
     if let Err(err) = media::init() {
@@ -49,7 +69,7 @@ fn main() -> Result<()> {
         manage_autostart: !cfg!(debug_assertions) && !test_data,
     };
     ui::run(paths, settings, start, launch).context("the window stopped with an error")?;
-    tracing::info!("Capture closed");
+    tracing::info!("Kuroclip closed");
     Ok(())
 }
 

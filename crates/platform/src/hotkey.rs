@@ -1,6 +1,6 @@
 //! Global hotkeys: whether a combo is free system-wide.
 
-use capture_core::hotkey::Combo;
+use kuroclip_core::hotkey::Combo;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
     UnregisterHotKey, VK_APPS, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,

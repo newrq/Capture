@@ -1,6 +1,6 @@
 [package]
 name = "encoder"
-description = "Encoders for Capture: hardware video from D3D11 textures, AAC audio"
+description = "Encoders for Kuroclip: hardware video from D3D11 textures, AAC audio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

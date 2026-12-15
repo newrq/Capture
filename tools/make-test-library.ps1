@@ -1,12 +1,12 @@
 # Builds a throwaway library for manual checks: generated clips and screenshots in
-# %TEMP%\capture-test\media and separate settings in %TEMP%\capture-test\data.
+# %TEMP%\kuroclip-test\media and separate settings in %TEMP%\kuroclip-test\data.
 # Run from the repository root:  powershell -ExecutionPolicy Bypass -File tools\make-test-library.ps1
 
 $ErrorActionPreference = 'Stop'
 $ffmpeg = Join-Path $PSScriptRoot '..\third_party\ffmpeg\bin\ffmpeg.exe'
 if (-not (Test-Path $ffmpeg)) { throw "FFmpeg not found: $ffmpeg (see docs/PLAN.md, section 2)" }
 
-$root = Join-Path $env:TEMP 'capture-test'
+$root = Join-Path $env:TEMP 'kuroclip-test'
 $media = Join-Path $root 'media'
 $shots = Join-Path $media 'Screenshots'
 if (Test-Path $root) { Remove-Item -Recurse -Force $root }

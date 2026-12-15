@@ -1,6 +1,6 @@
 [package]
 name = "capture"
-description = "Screen capture for Capture: Windows Graphics Capture on a shared D3D11 device"
+description = "Screen capture for Kuroclip: Windows Graphics Capture on a shared D3D11 device"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::{PCWSTR, w};
 
-const CLASS: PCWSTR = w!("CaptureAppTrayWindow");
+const CLASS: PCWSTR = w!("KuroclipAppTrayWindow");
 /// The icon's clicks arrive as this message.
 const WM_TRAY: u32 = WM_APP + 20;
 /// The shared state changed: icon, tooltip or a notification to show.
@@ -78,6 +78,8 @@ struct Shared {
     recording: bool,
     tooltip: Option<String>,
     notice: Option<(String, String)>,
+    /// New menu texts after the interface language changed.
+    texts: Option<TrayTexts>,
 }
 
 /// The tray icon; removed when dropped.
@@ -125,6 +127,12 @@ impl Tray {
             shared.recording = recording;
             shared.tooltip = tooltip;
         }
+        self.post(WM_REFRESH);
+    }
+
+    /// Replaces the menu texts and the default tooltip, after a language change.
+    pub fn set_texts(&self, texts: TrayTexts) {
+        self.lock().texts = Some(texts);
         self.post(WM_REFRESH);
     }
 
@@ -302,10 +310,13 @@ fn fill(field: &mut [u16], text: &str) {
 
 /// Icon, tooltip and click message as the shared state says.
 fn look(hwnd: HWND, context: &mut Context) -> NOTIFYICONDATAW {
-    let shared = context
+    let mut shared = context
         .shared
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    if let Some(texts) = shared.texts.take() {
+        context.texts = texts;
+    }
     context.recording = shared.recording;
     let mut data = icon_data(hwnd);
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
@@ -470,7 +481,7 @@ mod tests {
 
     fn texts() -> TrayTexts {
         TrayTexts {
-            tooltip: "Capture test".into(),
+            tooltip: "Kuroclip test".into(),
             open: "Open".into(),
             save_clip: "Save clip".into(),
             record_start: "Record".into(),
@@ -503,7 +514,7 @@ mod tests {
 
     #[test]
     fn a_second_launch_wakes_the_first() {
-        let key = format!("Capture.test.{}", std::process::id());
+        let key = format!("Kuroclip.test.{}", std::process::id());
         assert!(!wake_running(&key));
         let (tx, rx) = mpsc::channel();
         let tray = Tray::start(

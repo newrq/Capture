@@ -1,15 +1,15 @@
 //! Settings screen: tabs Sound, Recording, Storage, Keys and General. Changes save right away.
 
-use capture_core::settings::{
-    BUFFER_PRESETS, CaptureSource, Codec, Container, ImageFormat, LIMIT_MAX_GB, LIMIT_MIN_GB,
-    Quality, VOLUME_MAX,
-};
 use iced::font::Weight;
 use iced::widget::{
     Space, button, column, container, responsive, row, scrollable, slider, space, stack, text,
     text_input, tooltip,
 };
 use iced::{Alignment, Element, Length, Padding};
+use kuroclip_core::settings::{
+    BACKGROUND_OPACITY_MIN, BUFFER_PRESETS, CaptureSource, Codec, Container, ImageFormat,
+    LIMIT_MAX_GB, LIMIT_MIN_GB, Language, Quality, VOLUME_MAX,
+};
 
 use library::query::{Usage, total_size, usage_level};
 use media::{EncoderSupport, VideoCodec};
@@ -67,7 +67,7 @@ fn buffer_warnings<'a>(app: &App) -> Vec<Element<'a, Message>> {
     };
     let mut out = Vec::new();
     if disk.hdd {
-        out.push(warning(strings::BUFFER_ON_HDD));
+        out.push(warning(strings::buffer_on_hdd()));
     }
     let need = u64::from(app.settings.capture.buffer_size_mb()) * 1_000_000 + BUFFER_SPARE;
     if disk.free < need {
@@ -82,7 +82,7 @@ const NARROW: f32 = 760.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let header = row![
-        text(strings::SETTINGS_TITLE)
+        text(strings::settings_title())
             .size(44)
             .font(theme::font(Weight::Light))
             .line_height(1.05)
@@ -118,7 +118,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let body: Element<'_, Message> = if veil > 0.001 {
         stack![
             body,
-            super::veil::view(app.glow_colors(), app.window_size(), veil)
+            super::veil::view(app.glow_colors(), app.window_size(), app.backdrop(), veil)
         ]
         .into()
     } else {
@@ -133,11 +133,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 fn tabs(app: &App) -> Element<'_, Message> {
     let items = [
-        (Tab::Sound, strings::TAB_SOUND),
-        (Tab::Recording, strings::TAB_RECORDING),
-        (Tab::Storage, strings::TAB_STORAGE),
-        (Tab::Keys, strings::TAB_KEYS),
-        (Tab::General, strings::TAB_GENERAL),
+        (Tab::Sound, strings::tab_sound()),
+        (Tab::Recording, strings::tab_recording()),
+        (Tab::Storage, strings::tab_storage()),
+        (Tab::Keys, strings::tab_keys()),
+        (Tab::General, strings::tab_general()),
     ]
     .into_iter()
     .map(|(tab, label)| {
@@ -190,7 +190,7 @@ fn device_list<'a>(
     };
     let list = app.dropdown(id, options.list, options.selected, on_select, false);
     if options.missing {
-        column![list, warning(strings::DEVICE_MISSING_HINT)]
+        column![list, warning(strings::device_missing_hint())]
             .spacing(8)
             .into()
     } else {
@@ -200,7 +200,7 @@ fn device_list<'a>(
 
 fn volume<'a>(value: u8, on_change: fn(u8) -> Message) -> Element<'a, Message> {
     column![
-        label_value(strings::RECORD_VOLUME, None, format!("{value}%")),
+        label_value(strings::record_volume(), None, format!("{value}%")),
         slider(0..=VOLUME_MAX, value, on_change).style(theme::range),
     ]
     .spacing(8)
@@ -214,16 +214,19 @@ fn sound(app: &App, wide: bool) -> Element<'_, Message> {
     let mic = section(
         column![
             switch_row(
-                strings::MICROPHONE,
+                strings::microphone(),
                 true,
                 None,
                 app.switch_t(Toggle::Mic),
                 Message::Toggle(Toggle::Mic)
             ),
-            field(strings::DEVICE, device_list(app, true, Message::MicDevice)),
+            field(
+                strings::device(),
+                device_list(app, true, Message::MicDevice)
+            ),
             volume(audio.mic_volume, Message::MicVolume),
             column![
-                text(strings::SIGNAL_LEVEL).color(SOFT),
+                text(strings::signal_level()).color(SOFT),
                 meter(
                     meter_level(app.mic_levels.before * f32::from(audio.mic_volume) / 100.0),
                     10.0
@@ -235,9 +238,9 @@ fn sound(app: &App, wide: bool) -> Element<'_, Message> {
     );
     let system = section(
         column![
-            h2(strings::SYSTEM_SOUND),
+            h2(strings::system_sound()),
             field(
-                strings::OUTPUT_DEVICE,
+                strings::output_device(),
                 device_list(app, false, Message::OutputDevice)
             ),
             volume(audio.system_volume, Message::SystemVolume),
@@ -257,8 +260,8 @@ fn noise(app: &App, wide: bool) -> Element<'_, Message> {
     let sliders = column![
         column![
             label_value(
-                strings::NOISE_STRENGTH,
-                Some(strings::NOISE_STRENGTH_TIP),
+                strings::noise_strength(),
+                Some(strings::noise_strength_tip()),
                 format!("{}%", ns.strength)
             ),
             slider(0..=100u8, ns.strength, Message::NoiseStrength)
@@ -268,10 +271,10 @@ fn noise(app: &App, wide: bool) -> Element<'_, Message> {
         .spacing(8),
         column![
             label_value(
-                strings::NOISE_GATE,
-                Some(strings::NOISE_GATE_TIP),
+                strings::noise_gate(),
+                Some(strings::noise_gate_tip()),
                 if gate == 0 {
-                    strings::OFF.to_owned()
+                    strings::off().to_owned()
                 } else {
                     format!("{gate}%")
                 }
@@ -283,9 +286,9 @@ fn noise(app: &App, wide: bool) -> Element<'_, Message> {
         .spacing(8),
         column![
             label_value(
-                strings::NOISE_RELEASE,
-                Some(strings::NOISE_RELEASE_TIP),
-                format!("{} мс", ns.release_ms)
+                strings::noise_release(),
+                Some(strings::noise_release_tip()),
+                strings::milliseconds(ns.release_ms)
             ),
             slider(0..=1000u16, ns.release_ms, Message::NoiseRelease)
                 .step(50u16)
@@ -295,9 +298,9 @@ fn noise(app: &App, wide: bool) -> Element<'_, Message> {
         // Plays the processed mic to the output device chosen above.
         button(
             text(if app.listen_self {
-                strings::LISTEN_STOP
+                strings::listen_stop()
             } else {
-                strings::LISTEN_SELF
+                strings::listen_self()
             })
             .font(theme::font(Weight::Medium))
         )
@@ -311,14 +314,14 @@ fn noise(app: &App, wide: bool) -> Element<'_, Message> {
 
     let live = container(
         column![
-            text(strings::LIVE_RESULT).font(theme::font(Weight::Medium)),
+            text(strings::live_result()).font(theme::font(Weight::Medium)),
             column![
-                caption(strings::BEFORE_PROCESSING),
+                caption(strings::before_processing()),
                 meter(meter_level(levels.before), 12.0)
             ]
             .spacing(6),
             column![
-                caption(strings::AFTER_PROCESSING),
+                caption(strings::after_processing()),
                 meter(meter_level(levels.after), 12.0)
             ]
             .spacing(6),
@@ -341,9 +344,9 @@ fn noise(app: &App, wide: bool) -> Element<'_, Message> {
     section(
         column![
             switch_row(
-                strings::NOISE,
+                strings::noise(),
                 true,
-                Some(strings::NOISE_TIP),
+                Some(strings::noise_tip()),
                 app.switch_t(Toggle::Noise),
                 Message::Toggle(Toggle::Noise)
             ),
@@ -368,7 +371,7 @@ fn voice_probability<'a>(voice: u8, gate: u8) -> Element<'a, Message> {
         line.into()
     };
     let mut col = column![row![
-        caption(strings::VOICE_PROBABILITY),
+        caption(strings::voice_probability()),
         space().width(Length::Fill),
         text(format!("{voice}%")).size(12)
     ],]
@@ -382,7 +385,7 @@ fn voice_probability<'a>(voice: u8, gate: u8) -> Element<'a, Message> {
         col = col.push(stack![track, at(gate, mark.into())]);
         col = col.push(at(
             gate,
-            text(strings::THRESHOLD).size(12).color(DIM).into(),
+            text(strings::threshold()).size(12).color(DIM).into(),
         ));
     } else {
         col = col.push(track);
@@ -406,33 +409,33 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
         })
         .collect();
     lengths.push((
-        strings::BUFFER_CUSTOM.to_owned(),
+        strings::buffer_custom().to_owned(),
         app.custom_length,
         true,
         Message::BufferCustom,
     ));
     let mut buffer = column![
         switch_row(
-            strings::BUFFER,
+            strings::buffer(),
             true,
-            Some(strings::BUFFER_TIP),
+            Some(strings::buffer_tip()),
             app.switch_t(Toggle::Buffer),
             Message::Toggle(Toggle::Buffer)
         ),
-        text(strings::BUFFER_LENGTH).color(SOFT),
+        text(strings::buffer_length_title()).color(SOFT),
         choices(lengths),
     ]
     .spacing(12);
     if app.custom_length {
         buffer = buffer.push(
             row![
-                text(strings::CUSTOM_VALUE).color(SOFT),
+                text(strings::custom_value()).color(SOFT),
                 text_input("15", &app.custom_minutes)
                     .on_input(Message::CustomMinutes)
                     .width(80)
                     .padding([9, 12])
                     .style(theme::field_input),
-                text(strings::MINUTES_UP_TO_60).color(SOFT),
+                text(strings::minutes_up_to_60()).color(SOFT),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -458,17 +461,17 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
     let target: Element<'a, Message> = if monitor {
         let (list, selected) = targets::monitor_options(&app.monitors, capture.monitor.as_deref());
         field(
-            strings::MONITOR,
+            strings::monitor(),
             app.dropdown(MenuId::Monitor, list, selected, Message::Monitor, false),
         )
     } else {
         window_list(app)
     };
     let source = column![
-        h2(strings::WHAT_TO_RECORD),
+        h2(strings::what_to_record()),
         row![
-            source_pill(strings::WHOLE_MONITOR, monitor, CaptureSource::Monitor),
-            source_pill(strings::ONE_WINDOW, !monitor, CaptureSource::Window),
+            source_pill(strings::whole_monitor(), monitor, CaptureSource::Monitor),
+            source_pill(strings::one_window(), !monitor, CaptureSource::Window),
         ]
         .spacing(6),
         target,
@@ -492,7 +495,7 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
             .is_none_or(|support| support.get(video_codec(c)).is_some())
     };
     let codec = group(
-        strings::CODEC,
+        strings::codec(),
         &app.codec_tip,
         [Codec::H264, Codec::Hevc, Codec::Av1]
             .into_iter()
@@ -512,20 +515,20 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
         ))))
     });
     let fps = group(
-        strings::FPS,
-        strings::FPS_TIP,
+        strings::fps(),
+        strings::fps_tip(),
         [30u16, 60, 120, 144]
             .into_iter()
             .map(|f| (f.to_string(), capture.fps == f, true, Message::Fps(f)))
             .collect(),
     );
     let quality = group(
-        strings::QUALITY,
-        strings::QUALITY_TIP,
+        strings::quality(),
+        strings::quality_tip(),
         [
-            (Quality::Low, strings::QUALITY_LOW),
-            (Quality::Medium, strings::QUALITY_MEDIUM),
-            (Quality::High, strings::QUALITY_HIGH),
+            (Quality::Low, strings::quality_low()),
+            (Quality::Medium, strings::quality_medium()),
+            (Quality::High, strings::quality_high()),
         ]
         .into_iter()
         .map(|(q, l)| {
@@ -539,8 +542,8 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
         .collect(),
     );
     let container_group = group(
-        strings::CONTAINER,
-        strings::CONTAINER_TIP,
+        strings::container(),
+        strings::container_tip(),
         [(Container::Mp4, "MP4"), (Container::Mkv, "MKV")]
             .into_iter()
             .map(|(c, l)| {
@@ -566,7 +569,7 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
         .into()
     };
     let video = section(
-        column![h2(strings::VIDEO), groups]
+        column![h2(strings::video()), groups]
             .push(codec_warning)
             .spacing(20),
     );
@@ -578,8 +581,8 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
 
 /// "Active game" plus every open window, with icons; the picked one is highlighted.
 fn window_list(app: &App) -> Element<'_, Message> {
-    use capture_core::settings::WindowChoice;
     use iced::widget::image;
+    use kuroclip_core::settings::WindowChoice;
 
     let saved = &app.settings.capture.window;
     let entry = |icon: Element<'static, Message>,
@@ -614,8 +617,8 @@ fn window_list(app: &App) -> Element<'_, Message> {
 
     let mut rows = column![entry(
         icon(icons::LOGO, 18.0, SOFT).into(),
-        strings::ACTIVE_GAME.to_owned(),
-        strings::ACTIVE_GAME_HINT.to_owned(),
+        strings::active_game().to_owned(),
+        strings::active_game_hint().to_owned(),
         *saved == WindowChoice::ActiveGame,
         WindowChoice::ActiveGame,
     )]
@@ -641,12 +644,12 @@ fn window_list(app: &App) -> Element<'_, Message> {
         ));
     }
     if app.windows.is_empty() {
-        rows = rows.push(caption(strings::NO_WINDOWS));
+        rows = rows.push(caption(strings::no_windows()));
     }
     column![
         row![
-            text(strings::WINDOW).color(SOFT).width(Length::Fill),
-            button(text(strings::REFRESH_WINDOWS).size(13))
+            text(strings::window()).color(SOFT).width(Length::Fill),
+            button(text(strings::refresh_windows()).size(13))
                 .padding([6, 12])
                 .style(theme::outline)
                 .on_press(Message::RefreshTargets),
@@ -663,13 +666,13 @@ fn window_list(app: &App) -> Element<'_, Message> {
 fn storage(app: &App, wide: bool) -> Element<'_, Message> {
     let store = &app.settings.storage;
     let mut folders =
-        column![container(h2(strings::FOLDERS)).padding(iced::padding::bottom(10))].spacing(0);
+        column![container(h2(strings::folders())).padding(iced::padding::bottom(10))].spacing(0);
     for folder in Folder::ALL {
         let label = match folder {
-            Folder::Clips => strings::FOLDER_CLIPS,
-            Folder::Screenshots => strings::FOLDER_SHOTS,
-            Folder::Discord => strings::FOLDER_DISCORD,
-            Folder::Buffer => strings::FOLDER_BUFFER,
+            Folder::Clips => strings::folder_clips(),
+            Folder::Screenshots => strings::folder_shots(),
+            Folder::Discord => strings::folder_discord(),
+            Folder::Buffer => strings::folder_buffer(),
         };
         let path = app.folder(folder).display().to_string();
         let mut info = column![text(label), caption(path)]
@@ -686,7 +689,7 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
             line = line.push(reset_folder_button(folder, default));
         }
         line = line.push(
-            button(text(strings::CHANGE))
+            button(text(strings::change()))
                 .height(36)
                 .padding([8, 14])
                 .style(theme::outline)
@@ -704,7 +707,7 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
         .align_y(Alignment::Center);
     if store.limit_enabled {
         usage_line = usage_line.push(space().width(Length::Fill)).push(
-            button(text(strings::CLEAN))
+            button(text(strings::clean()))
                 .height(36)
                 .padding([8, 14])
                 .style(theme::outline)
@@ -712,22 +715,22 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
         );
     }
     let usage_warning = match (store.limit_enabled, usage) {
-        (true, Usage::Near) => Some(warning(strings::LIMIT_NEAR)),
-        (true, Usage::Over) => Some(warning(strings::LIMIT_OVER)),
+        (true, Usage::Near) => Some(warning(strings::limit_near())),
+        (true, Usage::Over) => Some(warning(strings::limit_over())),
         _ => None,
     };
     let limit = column![
         switch_row(
-            strings::LIMIT,
+            strings::limit(),
             true,
-            Some(strings::LIMIT_TIP),
+            Some(strings::limit_tip()),
             app.switch_t(Toggle::Limit),
             Message::Toggle(Toggle::Limit)
         ),
         label_value(
-            strings::NOT_MORE_THAN,
+            strings::not_more_than(),
             None,
-            format!("{} ГБ", store.limit_gb)
+            strings::gigabytes(store.limit_gb)
         ),
         slider(
             LIMIT_MIN_GB..=LIMIT_MAX_GB,
@@ -747,7 +750,7 @@ fn storage(app: &App, wide: bool) -> Element<'_, Message> {
     .push(divider())
     .push(
         row![
-            text(strings::SHOT_FORMAT).width(Length::Fill),
+            text(strings::shot_format()).width(Length::Fill),
             choices(vec![
                 (
                     "PNG".to_owned(),
@@ -798,10 +801,10 @@ fn reset_folder_button<'a>(folder: Folder, default: &std::path::Path) -> Element
 
 fn action_name(key: Hotkey) -> &'static str {
     match key {
-        Hotkey::SaveClip => strings::KEY_SAVE_CLIP,
-        Hotkey::Record => strings::KEY_RECORD,
-        Hotkey::Screenshot => strings::KEY_SCREENSHOT,
-        Hotkey::Overlay => strings::KEY_OVERLAY,
+        Hotkey::SaveClip => strings::key_save_clip(),
+        Hotkey::Record => strings::key_record(),
+        Hotkey::Screenshot => strings::key_screenshot(),
+        Hotkey::Overlay => strings::key_overlay(),
     }
 }
 
@@ -811,7 +814,7 @@ fn key_issue<'a>(key: Hotkey, issue: &Issue) -> Element<'a, Message> {
         Issue::Duplicate { other, combo } => row![
             warning(strings::key_duplicate(combo, action_name(*other))),
             space().width(Length::Fill),
-            button(text(strings::SWAP).size(13))
+            button(text(strings::swap()).size(13))
                 .height(32)
                 .padding([6, 12])
                 .style(theme::outline)
@@ -827,13 +830,13 @@ fn key_issue<'a>(key: Hotkey, issue: &Issue) -> Element<'a, Message> {
 }
 
 fn keys(app: &App) -> Element<'_, Message> {
-    let mut list = column![container(h2(strings::HOTKEYS)).padding(iced::padding::bottom(10))];
+    let mut list = column![container(h2(strings::hotkeys())).padding(iced::padding::bottom(10))];
     for key in Hotkey::ALL {
         let label = action_name(key);
         let listening = app.listening == Some(key);
         let t = app.anims.t(AnimKey::Hotkey(key), listening, app.now);
         let shown = if listening {
-            strings::PRESS_KEYS
+            strings::press_keys()
         } else {
             app.hotkey(key)
         };
@@ -859,7 +862,7 @@ fn keys(app: &App) -> Element<'_, Message> {
     }
     list = list.push(
         container(
-            button(text(strings::RESET_DEFAULTS))
+            button(text(strings::reset_defaults()))
                 .height(40)
                 .padding([10, 16])
                 .style(theme::outline)
@@ -876,32 +879,32 @@ fn general(app: &App) -> Element<'_, Message> {
     let items = [
         (
             Toggle::Autostart,
-            strings::AUTOSTART,
-            Some(strings::AUTOSTART_TIP),
+            strings::autostart(),
+            Some(strings::autostart_tip()),
         ),
         (
             Toggle::Tray,
-            strings::CLOSE_TO_TRAY,
-            Some(strings::CLOSE_TO_TRAY_TIP),
+            strings::close_to_tray(),
+            Some(strings::close_to_tray_tip()),
         ),
-        (Toggle::SaveSound, strings::SAVE_SOUND, None),
-        (Toggle::SaveNotify, strings::SAVE_NOTIFY, None),
+        (Toggle::SaveSound, strings::save_sound(), None),
+        (Toggle::SaveNotify, strings::save_notify(), None),
         (
             Toggle::CopyDiscord,
-            strings::COPY_DISCORD,
-            Some(strings::COPY_DISCORD_TIP),
+            strings::copy_discord(),
+            Some(strings::copy_discord_tip()),
         ),
         (
             Toggle::PreviewSound,
-            strings::PREVIEW_SOUND,
-            Some(strings::PREVIEW_SOUND_TIP),
+            strings::preview_sound(),
+            Some(strings::preview_sound_tip()),
         ),
         (
             Toggle::OverlayRec,
-            strings::OVERLAY_SHOW_REC,
-            Some(strings::OVERLAY_TIP),
+            strings::overlay_show_rec(),
+            Some(strings::overlay_tip()),
         ),
-        (Toggle::OverlayToasts, strings::OVERLAY_SHOW_TOASTS, None),
+        (Toggle::OverlayToasts, strings::overlay_show_toasts(), None),
     ];
     let last = items.len() - 1;
     let mut list = column![];
@@ -928,27 +931,35 @@ fn general(app: &App) -> Element<'_, Message> {
             .on_press(message)
     };
     let about = column![
-        container(h2(strings::ABOUT)).padding(iced::padding::bottom(10)),
+        container(h2(strings::about())).padding(iced::padding::bottom(10)),
         divider(),
         container(
             column![
                 text(strings::about_version(env!("CARGO_PKG_VERSION"))),
-                caption(strings::ABOUT_LICENSE),
+                caption(strings::about_license()),
             ]
             .spacing(4)
         )
         .padding([12, 0]),
         row![
-            link(strings::ABOUT_SOURCE, Message::OpenSourcePage),
-            link(strings::ABOUT_LICENSES, Message::OpenLicenses),
-            link(strings::ABOUT_LOGS, Message::OpenLogs),
+            link(strings::about_source(), Message::OpenSourcePage),
+            link(strings::about_licenses(), Message::OpenLicenses),
+            link(strings::about_logs(), Message::OpenLogs),
         ]
         .spacing(8),
     ];
     container(
         column![
+            container(language(app))
+                .padding([20, 22])
+                .width(Length::Fill)
+                .style(theme::glass(theme::RADIUS_SECTION)),
             container(list)
                 .padding([10, 22])
+                .width(Length::Fill)
+                .style(theme::glass(theme::RADIUS_SECTION)),
+            container(appearance(app))
+                .padding([20, 22])
                 .width(Length::Fill)
                 .style(theme::glass(theme::RADIUS_SECTION)),
             container(about)
@@ -960,4 +971,109 @@ fn general(app: &App) -> Element<'_, Message> {
     )
     .max_width(NARROW)
     .into()
+}
+
+/// "As in Windows", English or Russian; the switch shows at once.
+fn language(app: &App) -> Element<'_, Message> {
+    let current = app.settings.general.language;
+    let options = [Language::System, Language::English, Language::Russian]
+        .into_iter()
+        .map(|option| {
+            (
+                strings::language_option(option),
+                option == current,
+                true,
+                Message::Language(option),
+            )
+        })
+        .collect();
+    column![
+        row![h2(strings::language_title()), help(strings::language_tip())]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        choices(options),
+    ]
+    .spacing(14)
+    .into()
+}
+
+/// The background switch and, while it is on, which picture is used.
+fn appearance(app: &App) -> Element<'_, Message> {
+    let general = &app.settings.general;
+    let mut block = column![
+        container(h2(strings::appearance())).padding(iced::padding::bottom(10)),
+        divider(),
+        container(switch_row(
+            strings::background(),
+            false,
+            Some(strings::background_tip()),
+            app.switch_t(Toggle::Background),
+            Message::Toggle(Toggle::Background),
+        ))
+        .center_y(60),
+    ];
+    if general.background {
+        let name = general
+            .background_image
+            .as_deref()
+            .and_then(|path| path.file_name())
+            .map_or_else(
+                || strings::background_built_in().to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+        let info = column![text(strings::background_picture()), caption(name)]
+            .spacing(2)
+            .width(Length::Fill);
+        let mut line = row![info].spacing(8).align_y(Alignment::Center);
+        if general.background_image.is_some() {
+            line = line.push(reset_background_button());
+        }
+        line = line.push(
+            button(text(strings::change()))
+                .height(36)
+                .padding([8, 14])
+                .style(theme::outline)
+                .on_press(Message::PickBackground),
+        );
+        block = block.push(divider()).push(container(line).padding([10, 0]));
+
+        // The slider shows transparency; the setting keeps how much of the picture shows.
+        let transparency = 100 - general.background_opacity;
+        let strength = column![
+            label_value(
+                strings::background_transparency(),
+                None,
+                format!("{transparency} %")
+            ),
+            slider(0..=100 - BACKGROUND_OPACITY_MIN, transparency, |t| {
+                Message::BackgroundOpacity(100 - t)
+            })
+            .step(5u8)
+            .style(theme::range),
+        ]
+        .spacing(14);
+        block = block
+            .push(divider())
+            .push(container(strength).padding(iced::padding::top(14)));
+    }
+    block.into()
+}
+
+/// Round "↺" button that brings back the built-in picture.
+fn reset_background_button<'a>() -> Element<'a, Message> {
+    let reset = button(
+        container(icon(icons::RESET, 16.0, theme::WHITE))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(36)
+    .height(36)
+    .padding(0)
+    .style(theme::outline)
+    .on_press(Message::ResetBackground);
+    let bubble = container(text(strings::background_reset()).size(12).line_height(1.5))
+        .padding([10, 12])
+        .max_width(320)
+        .style(theme::tooltip);
+    tooltip(reset, bubble, tooltip::Position::Top).gap(8).into()
 }

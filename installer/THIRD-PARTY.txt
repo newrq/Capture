@@ -1,4 +1,4 @@
-Capture uses the following third-party software.
+Kuroclip uses the following third-party software.
 
 FFmpeg
   https://ffmpeg.org
@@ -13,11 +13,13 @@ Onest font
   Licensed under the SIL Open Font License 1.1 (see LICENSE-Onest-font.txt).
 
 Rust libraries
-  Capture is built from Rust crates licensed under MIT, Apache-2.0, BSD, Zlib, ISC and
+  Kuroclip is built from Rust crates licensed under MIT, Apache-2.0, BSD, Zlib, ISC and
   similar permissive licenses, among them iced, wgpu, windows, ffmpeg-next, rusqlite (SQLite,
   public domain), nnnoiseless (BSD-3-Clause), notify, trash, rfd, serde, toml, tracing and
   chrono. The complete list with versions is in Cargo.lock in the source code:
   https://github.com/newrq/Capture
 
-Capture itself is free software under the GNU General Public License version 3
-(see LICENSE-Capture.txt). Source code: https://github.com/newrq/Capture
+The Kuroclip code is free software under the GNU General Public License version 3
+(see LICENSE-Kuroclip.txt). Source code: https://github.com/newrq/Capture
+The mascot Yoru, the app icon and logo are not covered by the GPL: all rights to them are
+reserved (see LICENSE-Kuroclip-artwork.txt).

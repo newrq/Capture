@@ -57,8 +57,8 @@ pub fn view(toast: &Toast, t: f32) -> Element<'_, Message> {
         .spacing(14)
         .align_y(Alignment::Center);
     let label = match &toast.action {
-        Some(Action::Undo(_)) => Some(strings::UNDO),
-        Some(Action::Cleanup) => Some(strings::CLEAN),
+        Some(Action::Undo(_)) => Some(strings::undo()),
+        Some(Action::Cleanup) => Some(strings::clean()),
         None => None,
     };
     match label {

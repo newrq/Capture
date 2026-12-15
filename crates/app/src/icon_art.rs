@@ -2,7 +2,7 @@
 //!
 //! While recording, a red dot with a dark rim sits in the lower right corner, so the tray
 //! shows the state even at 16 px.
-//! Used by `build.rs` (the `.ico` inside `capture.exe`) and at run time (window and tray).
+//! Used by `build.rs` (the `.ico` inside `kuroclip.exe`) and at run time (window and tray).
 
 use image::imageops::FilterType;
 

@@ -1,4 +1,4 @@
-//! Clip editing for Capture: trimming (copy or frame-exact) and the "For Discord" export.
+//! Clip editing for Kuroclip: trimming (copy or frame-exact) and the "For Discord" export.
 //!
 //! Everything here is slow work for a background thread: it reports progress through a
 //! callback and stops when the cancel flag is raised.

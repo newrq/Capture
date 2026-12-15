@@ -1,6 +1,6 @@
 [package]
 name = "player"
-description = "Clip playback for Capture: FFmpeg decoding, track mixing, timing"
+description = "Clip playback for Kuroclip: FFmpeg decoding, track mixing, timing"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

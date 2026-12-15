@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn the_second_claim_is_refused_until_the_first_ends() {
-        let key = format!("Capture.test.instance.{}", std::process::id());
+        let key = format!("Kuroclip.test.instance.{}", std::process::id());
         let first = claim_instance(&key).unwrap().unwrap();
         assert!(claim_instance(&key).is_none());
         drop(first);
@@ -72,9 +72,9 @@ mod tests {
 
     #[test]
     fn keys_follow_the_data_folder() {
-        let a = instance_key("Capture", Path::new(r"C:\Data\Capture"));
-        assert_eq!(a, instance_key("Capture", Path::new(r"c:\data\capture")));
-        assert_ne!(a, instance_key("Capture", Path::new(r"D:\Test")));
-        assert!(a.starts_with("Capture."));
+        let a = instance_key("Kuroclip", Path::new(r"C:\Data\Kuroclip"));
+        assert_eq!(a, instance_key("Kuroclip", Path::new(r"c:\data\kuroclip")));
+        assert_ne!(a, instance_key("Kuroclip", Path::new(r"D:\Test")));
+        assert!(a.starts_with("Kuroclip."));
     }
 }

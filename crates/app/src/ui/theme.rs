@@ -40,12 +40,12 @@ pub fn font(weight: Weight) -> Font {
 }
 
 pub fn app_theme() -> Theme {
-    Theme::custom("Capture", palette(INK))
+    Theme::custom("Kuroclip", palette(INK))
 }
 
 /// The same look on a see-through window: overlay windows draw their own rounded panels.
 pub fn overlay_theme() -> Theme {
-    Theme::custom("Capture overlay", palette(Color::TRANSPARENT))
+    Theme::custom("Kuroclip overlay", palette(Color::TRANSPARENT))
 }
 
 fn palette(background: Color) -> theme::Palette {

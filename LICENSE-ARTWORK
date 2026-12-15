@@ -1,0 +1,47 @@
+Kuroclip artwork license
+
+Copyright (c) 2026 howoka. All rights reserved.
+
+Kuroclip has two parts under different terms.
+
+1. Code. The source code of Kuroclip (Rust code, build scripts, the installer script and
+   the project's configuration files) is free software under the GNU General Public
+   License, version 3 only. See LICENSE.
+
+2. Artwork. The mascot Yoru, the app icon and logo, and every picture of them are not
+   covered by the GPL or by any other open license. This includes:
+
+   - .github/assets/mascot.webp
+   - crates/app/assets/icon.png, and every icon made from it (such as kuroclip.ico and
+     the icons inside kuroclip.exe)
+   - crates/app/assets/background.webp
+   - any other image, drawing, animation or design of the character Yoru, and the
+     Kuroclip logo, whether in this repository or published elsewhere, now or later
+
+   Third-party files keep their own licenses. The Onest font in crates/app/assets/fonts
+   is under the SIL Open Font License 1.1 (see OFL.txt there).
+
+You may:
+
+- view the artwork, and download or fork this repository on GitHub as GitHub's Terms of
+  Service allow;
+- redistribute the artwork unmodified, but only as part of an unmodified copy of this
+  repository or of an official Kuroclip release;
+- show the artwork in reviews, articles, videos and posts about Kuroclip.
+
+You may not, without written permission from the copyright holder:
+
+- use the artwork or the character Yoru in any other project, product, fork, app,
+  website, merchandise or service;
+- change the artwork or make new works based on it or on the character Yoru;
+- sell the artwork or use it for any commercial purpose;
+- use the artwork to train or fine-tune machine learning models, or as a reference to
+  generate similar characters;
+- claim the artwork or the character as your own.
+
+Modified versions. If you distribute a modified version of Kuroclip, replace all of the
+artwork with your own and give your version a different name. As allowed by section 7(e)
+of the GNU GPL version 3, no rights are granted to use the name "Kuroclip", the name
+"Yoru" or the artwork to identify or promote a modified version.
+
+To ask for permission, open an issue at https://github.com/newrq/Capture/issues.

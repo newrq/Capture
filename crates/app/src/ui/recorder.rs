@@ -6,12 +6,12 @@
 use std::fmt;
 use std::sync::Arc;
 
-use capture_core::Settings;
-use capture_core::hotkey::Combo;
-use capture_core::settings::{CaptureSource, Hotkey, WindowChoice};
 use iced::Task;
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
+use kuroclip_core::Settings;
+use kuroclip_core::hotkey::Combo;
+use kuroclip_core::settings::{CaptureSource, Hotkey, WindowChoice};
 use media::EncoderSupport;
 use platform::{Callbacks, HotkeyListener, Tray, TrayIcons, TrayTexts};
 use replay::{AudioConfig, CaptureChoice, Command, Engine, EngineConfig, NoiseConfig};
@@ -75,6 +75,19 @@ pub fn bridge(key: &String) -> impl Stream<Item = Message> + use<> {
     })
 }
 
+/// The tray menu in the current interface language.
+pub fn tray_texts() -> TrayTexts {
+    TrayTexts {
+        tooltip: strings::APP_NAME.to_owned(),
+        open: strings::tray_open().to_owned(),
+        save_clip: strings::save_clip().to_owned(),
+        record_start: strings::record_start().to_owned(),
+        record_stop: strings::tray_record_stop().to_owned(),
+        screenshot: strings::tray_screenshot().to_owned(),
+        quit: strings::tray_quit().to_owned(),
+    }
+}
+
 fn start_tray(key: &str, events: mpsc::UnboundedSender<Message>) -> Option<Arc<Tray>> {
     let size = 32;
     let image = |recording| {
@@ -88,15 +101,7 @@ fn start_tray(key: &str, events: mpsc::UnboundedSender<Message>) -> Option<Arc<T
         recording: image(true)?,
         size,
     };
-    let texts = TrayTexts {
-        tooltip: strings::APP_NAME.to_owned(),
-        open: strings::TRAY_OPEN.to_owned(),
-        save_clip: strings::SAVE_CLIP.to_owned(),
-        record_start: strings::RECORD_START.to_owned(),
-        record_stop: strings::TRAY_RECORD_STOP.to_owned(),
-        screenshot: strings::TRAY_SCREENSHOT.to_owned(),
-        quit: strings::TRAY_QUIT.to_owned(),
-    };
+    let texts = tray_texts();
     Tray::start(
         key,
         texts,
@@ -150,9 +155,9 @@ pub fn engine_config(
         container: capture.container,
         screenshots_dir: storage.screenshots_dir.clone(),
         screenshot_format: storage.screenshot_format,
-        clip_prefix: strings::CLIP_PREFIX.to_owned(),
-        recording_prefix: strings::RECORDING_PREFIX.to_owned(),
-        screenshot_prefix: strings::SCREENSHOT_PREFIX.to_owned(),
+        clip_prefix: strings::clip_prefix().to_owned(),
+        recording_prefix: strings::recording_prefix().to_owned(),
+        screenshot_prefix: strings::screenshot_prefix().to_owned(),
         audio: AudioConfig {
             system_device: audio.system_device.clone(),
             system_gain: f32::from(audio.system_volume) / 100.0,
@@ -433,13 +438,13 @@ mod tests {
         // A regular recording runs the engine anyway, without the buffer.
         let config = engine_config(&settings, &support(), true).unwrap();
         assert!(!config.buffer_enabled);
-        assert_eq!(config.recording_prefix, "Запись");
+        assert_eq!(config.recording_prefix, "Recording");
     }
 
     #[test]
     fn missing_encoder_means_no_engine() {
         let mut settings = Settings::default();
-        settings.capture.codec = capture_core::settings::Codec::Hevc;
+        settings.capture.codec = kuroclip_core::settings::Codec::Hevc;
         assert!(engine_config(&settings, &support(), false).is_none());
     }
 
@@ -453,7 +458,7 @@ mod tests {
         assert_eq!(config.source, CaptureChoice::ActiveGame);
         assert_eq!(config.bitrate, 20_000_000);
         assert!((config.audio.mic_gain - 1.5).abs() < 1e-6);
-        assert_eq!(config.clip_prefix, "Клип");
+        assert_eq!(config.clip_prefix, "Clip");
     }
 
     #[test]

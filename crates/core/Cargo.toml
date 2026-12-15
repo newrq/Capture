@@ -1,6 +1,6 @@
 [package]
-name = "capture-core"
-description = "Shared types, settings and paths for Capture"
+name = "kuroclip-core"
+description = "Shared types, settings and paths for Kuroclip"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

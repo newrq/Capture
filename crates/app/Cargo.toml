@@ -1,6 +1,6 @@
 [package]
 name = "app"
-description = "Capture desktop app (iced UI)"
+description = "Kuroclip desktop app (iced UI)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +8,11 @@ publish.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "capture"
+name = "kuroclip"
 path = "src/main.rs"
 
 [dependencies]
-capture-core.workspace = true
+kuroclip-core.workspace = true
 audio.workspace = true
 platform.workspace = true
 media.workspace = true

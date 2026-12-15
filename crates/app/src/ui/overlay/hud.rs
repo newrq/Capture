@@ -57,9 +57,9 @@ impl Toast {
 
     pub fn title(&self) -> &'static str {
         match self.kind {
-            SavedKind::Clip => strings::OVERLAY_CLIP_SAVED,
-            SavedKind::Screenshot => strings::OVERLAY_SHOT_DONE,
-            SavedKind::Recording => strings::OVERLAY_RECORDING_SAVED,
+            SavedKind::Clip => strings::overlay_clip_saved(),
+            SavedKind::Screenshot => strings::overlay_shot_done(),
+            SavedKind::Recording => strings::overlay_recording_saved(),
         }
     }
 }
@@ -71,7 +71,7 @@ pub struct Inputs {
     pub recording: bool,
     /// The "show REC" setting.
     pub rec_setting: bool,
-    /// The main Capture window is in front: it shows all this itself.
+    /// The main Kuroclip window is in front: it shows all this itself.
     pub main_focused: bool,
     pub panel_open: bool,
     /// A notice is on (or sliding out).
@@ -122,7 +122,7 @@ fn pill<'a>(seconds: u64, mic_off: bool) -> Element<'a, Message> {
         .style(theme::fill(WHITE, theme::PILL));
     let mut items = row![
         dot,
-        text(strings::OVERLAY_REC)
+        text(strings::overlay_rec())
             .size(12)
             .font(theme::font(Weight::Semibold))
             .color(SOFT),
@@ -253,7 +253,7 @@ mod tests {
         assert!(toast.t(now) < 0.01);
         assert!((toast.t(now + Duration::from_secs(2)) - 1.0).abs() < 0.01);
         assert!(toast.is_over(now + TOAST_FOR));
-        assert_eq!(toast.title(), "Клип сохранён");
+        assert_eq!(toast.title(), "Clip saved");
     }
 
     #[test]

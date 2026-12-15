@@ -1,4 +1,4 @@
-//! Clip playback for Capture.
+//! Clip playback for Kuroclip.
 //!
 //! A [`Player`] decodes one file on its own thread with FFmpeg: video frames become YUV 4:2:0
 //! pictures for the UI to draw, audio tracks are mixed and played on the default output

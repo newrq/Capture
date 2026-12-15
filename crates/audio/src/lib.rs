@@ -1,4 +1,4 @@
-//! Audio for Capture: WASAPI devices and capture, microphone noise suppression, track mixing.
+//! Audio for Kuroclip: WASAPI devices and capture, microphone noise suppression, track mixing.
 
 mod capture;
 mod com;

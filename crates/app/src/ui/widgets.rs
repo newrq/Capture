@@ -1,4 +1,4 @@
-//! Reusable pieces of the Capture look: switches, help tooltips, sections, meters.
+//! Reusable pieces of the Kuroclip look: switches, help tooltips, sections, meters.
 
 use iced::font::Weight;
 use iced::widget::{Space, button, container, row, space, text, tooltip};

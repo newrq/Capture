@@ -41,7 +41,7 @@ pub enum Msg {
     Escape,
     /// The panel window exists; its Win32 handle (`None` if Windows gave none).
     Ready(window::Id, Option<isize>),
-    /// The cross, Esc, or "Open Capture": focus goes back where it was.
+    /// The cross, Esc, or "Open Kuroclip": focus goes back where it was.
     Close,
     OpenMain,
     /// Reads the microphone level for the meter.

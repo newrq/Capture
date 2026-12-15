@@ -107,7 +107,7 @@ fn search_field(app: &App) -> iced::widget::Container<'_, Message> {
     container(
         row![
             icon(icons::SEARCH, 16.0, DIM),
-            text_input(strings::SEARCH_PLACEHOLDER, &app.search)
+            text_input(strings::search_placeholder(), &app.search)
                 .on_input(Message::Search)
                 .padding(0)
                 .size(14)
@@ -125,7 +125,7 @@ fn header(app: &App, fit: HeaderFit) -> Element<'_, Message> {
     let videos = app.items.iter().filter(|c| c.kind == Kind::Video).count();
     let shots = app.items.len() - videos;
     let title = column![
-        text(strings::LIBRARY_TITLE)
+        text(strings::library_title())
             .size(44)
             .font(theme::font(Weight::Light))
             .line_height(1.05),
@@ -154,9 +154,9 @@ fn header(app: &App, fit: HeaderFit) -> Element<'_, Message> {
         theme::WHITE,
     );
     let sound_label = if sound_on {
-        strings::PREVIEW_SOUND_ON
+        strings::preview_sound_on()
     } else {
-        strings::PREVIEW_SOUND_OFF
+        strings::preview_sound_off()
     };
     let sound_content: Element<'_, Message> = if fit == HeaderFit::Full {
         row![sound_icon, text(sound_label)]
@@ -187,9 +187,9 @@ fn header(app: &App, fit: HeaderFit) -> Element<'_, Message> {
     });
     let label = (recording.is_none() || fit != HeaderFit::Narrow).then(|| {
         text(if recording.is_some() {
-            strings::RECORD_STOP
+            strings::record_stop()
         } else {
-            strings::RECORD_START
+            strings::record_start()
         })
         .font(theme::font(Weight::Medium))
     });
@@ -226,7 +226,7 @@ fn header(app: &App, fit: HeaderFit) -> Element<'_, Message> {
     .on_press(Message::ToggleRecording);
 
     let save = button(centered(
-        row![text(strings::SAVE_CLIP).font(theme::font(Weight::Semibold)),]
+        row![text(strings::save_clip()).font(theme::font(Weight::Semibold)),]
             .extend(
                 (fit != HeaderFit::Narrow)
                     .then(|| key_badge(app.hotkey(super::Hotkey::SaveClip), SOFT, LINE)),
@@ -265,10 +265,10 @@ fn filter_bar(app: &App, fit: HeaderFit) -> Element<'_, Message> {
         query::select(&app.items, &q).len()
     };
     let segments = [
-        (Filter::All, strings::FILTER_ALL),
-        (Filter::Video, strings::FILTER_VIDEO),
-        (Filter::Screenshots, strings::FILTER_SHOTS),
-        (Filter::Favorites, strings::FILTER_FAV),
+        (Filter::All, strings::filter_all()),
+        (Filter::Video, strings::filter_video()),
+        (Filter::Screenshots, strings::filter_shots()),
+        (Filter::Favorites, strings::filter_fav()),
     ]
     .into_iter()
     .map(|(filter, label)| {
@@ -300,7 +300,7 @@ fn filter_bar(app: &App, fit: HeaderFit) -> Element<'_, Message> {
         bar = bar.push(
             button(
                 row![
-                    text(format!("{} {tag}", strings::TAG_CHIP)),
+                    text(format!("{} {tag}", strings::tag_chip())),
                     icon(icons::X_SMALL, 10.0, theme::WHITE)
                 ]
                 .spacing(10)
@@ -449,7 +449,7 @@ fn grid_layer(app: &App) -> Element<'_, Message> {
     if veil > 0.001 {
         stack![
             grid(app),
-            super::veil::view(app.glow_colors(), app.window_size(), veil)
+            super::veil::view(app.glow_colors(), app.window_size(), app.backdrop(), veil)
         ]
         .into()
     } else {
@@ -462,7 +462,7 @@ fn grid(app: &App) -> Element<'_, Message> {
     if app.items.is_empty() {
         return container(
             column![
-                text(strings::EMPTY_TITLE).size(18),
+                text(strings::empty_title()).size(18),
                 caption(strings::empty_hint(app.hotkey(super::Hotkey::SaveClip))),
             ]
             .spacing(8)
@@ -474,11 +474,11 @@ fn grid(app: &App) -> Element<'_, Message> {
     if clips.is_empty() {
         return container(
             column![
-                text(strings::NOTHING_FOUND)
+                text(strings::nothing_found())
                     .size(20)
                     .font(theme::font(Weight::Light)),
-                text(strings::NOTHING_FOUND_HINT).color(SOFT),
-                button(text(strings::RESET_FILTERS).font(theme::font(Weight::Semibold)))
+                text(strings::nothing_found_hint()).color(SOFT),
+                button(text(strings::reset_filters()).font(theme::font(Weight::Semibold)))
                     .height(44)
                     .padding([12, 20])
                     .style(theme::primary)
@@ -580,7 +580,7 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
             .fade(appear)
         });
     let badge_text = match (clip.kind, clip.duration_ms) {
-        (Kind::Screenshot, _) => strings::SCREENSHOT_BADGE.to_owned(),
+        (Kind::Screenshot, _) => strings::screenshot_badge().to_owned(),
         (Kind::Video, Some(ms)) => strings::duration(ms),
         (Kind::Video, None) => String::new(),
     };
@@ -633,12 +633,12 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
     if confirm_t > 0.01 {
         let ct = confirm_t;
         // A fading-out question no longer answers clicks.
-        let to_trash = button(text(strings::TO_TRASH).font(theme::font(Weight::Semibold)))
+        let to_trash = button(text(strings::to_trash()).font(theme::font(Weight::Semibold)))
             .height(36)
             .padding([8, 12])
             .style(fade_status(theme::primary, ct))
             .on_press_maybe(confirming.then_some(Message::ConfirmDelete(clip.id)));
-        let cancel = button(text(strings::CANCEL))
+        let cancel = button(text(strings::cancel()))
             .height(36)
             .padding([8, 12])
             .style(fade_status(theme::outline, ct))
@@ -646,7 +646,7 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
         layers = layers.push(
             container(
                 column![
-                    text(strings::ASK_TRASH)
+                    text(strings::ask_trash())
                         .font(theme::font(Weight::Medium))
                         .color(theme::WHITE.fade(ct)),
                     row![to_trash, cancel].spacing(6),

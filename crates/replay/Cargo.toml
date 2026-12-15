@@ -1,6 +1,6 @@
 [package]
 name = "replay"
-description = "Replay buffer for Capture: capture engine, on-disk packet ring, clip saving"
+description = "Replay buffer for Kuroclip: capture engine, on-disk packet ring, clip saving"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ license.workspace = true
 [dependencies]
 audio.workspace = true
 capture.workspace = true
-capture-core.workspace = true
+kuroclip-core.workspace = true
 encoder.workspace = true
 media.workspace = true
 chrono.workspace = true

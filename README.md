@@ -7,8 +7,8 @@
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?style=for-the-badge&logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-07405E?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 
-[![Version](https://img.shields.io/badge/version-1.0.0--rc.1-ff8fab?style=for-the-badge)](https://github.com/newrq/Capture/releases)
-[![License](https://img.shields.io/badge/license-GPL--3.0-ff8fab?style=for-the-badge)](LICENSE)
+[![Version](https://img.shields.io/badge/version-1.0.0-ff8fab?style=for-the-badge)](https://github.com/newrq/Capture/releases)
+[![License](https://img.shields.io/badge/code-GPL--3.0-ff8fab?style=for-the-badge)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-ff8fab?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/howoka)
 [![Last commit](https://img.shields.io/github/last-commit/newrq/Capture?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Capture/commits/main)
 [![Stars](https://img.shields.io/github/stars/newrq/Capture?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Capture/stargazers)
@@ -130,7 +130,9 @@ In the player:
 - SQLite for the library index
 - The [Onest](https://github.com/googlefonts/onest) font, under the SIL Open Font License
 
-The mascot artwork (Yoru) and the app icon are not covered by the GPL. All rights to them are reserved.
+## License
+
+Only the code is under the [GPL-3.0](LICENSE). The mascot Yoru, the app icon and logo and all other pictures of Yoru are not: all rights to them are reserved, see [LICENSE-ARTWORK](LICENSE-ARTWORK). If you publish a modified version of Kuroclip, replace the artwork and give it another name.
 
 <div align="center">
 

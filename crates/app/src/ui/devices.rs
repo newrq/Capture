@@ -59,9 +59,9 @@ pub fn options(devices: Option<&Devices>, input: bool, saved: Option<&str>) -> O
         Selection::Device(i) => (choices.get(i + 1).cloned().unwrap_or(default), false),
         Selection::Missing => {
             let label = if devices.is_some() {
-                strings::DEVICE_MISSING
+                strings::device_missing()
             } else {
-                strings::DEVICE_LOADING
+                strings::device_loading()
             };
             let choice = Choice {
                 id: saved.map(str::to_owned),
@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn default_entry_names_the_windows_device() {
         let o = options(Some(&devices()), true, None);
-        assert_eq!(o.selected.to_string(), "По умолчанию — Mic B");
+        assert_eq!(o.selected.to_string(), "Default — Mic B");
         assert_eq!(o.list.len(), 3);
         assert!(!o.missing);
     }
@@ -114,7 +114,7 @@ mod tests {
     fn unplugged_device_is_missing() {
         let o = options(Some(&devices()), true, Some("gone"));
         assert!(o.missing);
-        assert_eq!(o.selected.to_string(), strings::DEVICE_MISSING);
+        assert_eq!(o.selected.to_string(), strings::device_missing());
         assert!(o.list.contains(&o.selected));
     }
 

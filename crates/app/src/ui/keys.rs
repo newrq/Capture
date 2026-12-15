@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use capture_core::hotkey::{Combo, Rule, rule};
-use capture_core::settings::{Hotkey, HotkeySettings};
+use kuroclip_core::hotkey::{Combo, Rule, rule};
+use kuroclip_core::settings::{Hotkey, HotkeySettings};
 
 /// Why a combo cannot be used. Each holds the combo as shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]

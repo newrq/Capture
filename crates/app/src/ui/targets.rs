@@ -3,9 +3,9 @@
 use std::fmt;
 
 use capture::{MonitorInfo, WindowInfo};
-use capture_core::Settings;
-use capture_core::settings::{CaptureSource, WindowChoice};
 use iced::widget::image;
+use kuroclip_core::Settings;
+use kuroclip_core::settings::{CaptureSource, WindowChoice};
 
 use super::strings;
 
@@ -29,7 +29,7 @@ pub fn monitor_options(
 ) -> (Vec<MonitorChoice>, MonitorChoice) {
     let primary = MonitorChoice {
         id: None,
-        label: strings::PRIMARY_MONITOR.to_owned(),
+        label: strings::primary_monitor().to_owned(),
     };
     let mut list = vec![primary.clone()];
     list.extend(monitors.iter().enumerate().map(|(i, m)| MonitorChoice {
@@ -44,7 +44,7 @@ pub fn monitor_options(
             .cloned()
             .unwrap_or_else(|| MonitorChoice {
                 id: Some(id.to_owned()),
-                label: strings::PRIMARY_MONITOR.to_owned(),
+                label: strings::primary_monitor().to_owned(),
             }),
     };
     (list, selected)
@@ -128,7 +128,7 @@ pub fn source_options(
     let (monitor_list, monitor_selected) = monitor_options(monitors, capture.monitor.as_deref());
     let game = Target::Window {
         choice: WindowChoice::ActiveGame,
-        label: strings::ACTIVE_GAME.to_owned(),
+        label: strings::active_game().to_owned(),
     };
     let mut list: Vec<Target> = vec![game.clone()];
     list.extend(monitor_list.into_iter().map(Target::Monitor));
@@ -195,8 +195,8 @@ mod tests {
         settings.capture.source = CaptureSource::Window;
         settings.capture.window = WindowChoice::ActiveGame;
         let (list, selected) = source_options(&monitors, &windows, &settings);
-        assert_eq!(selected.to_string(), "Активная игра");
-        assert!(list.iter().any(|t| t.to_string() == "Окно: Discord"));
+        assert_eq!(selected.to_string(), "Active game");
+        assert!(list.iter().any(|t| t.to_string() == "Window: Discord"));
         assert!(
             list.iter()
                 .any(|t| matches!(t, Target::Monitor(m) if m.id.as_deref() == Some("D1")))
@@ -240,8 +240,8 @@ mod tests {
         let (list, selected) = monitor_options(&[monitor("A", true), monitor("B", false)], None);
         assert_eq!(list.len(), 3);
         assert_eq!(selected.id, None);
-        assert_eq!(list[2].to_string(), "Монитор 2, 1920×1080");
-        assert_eq!(list[1].to_string(), "Монитор 1, 1920×1080, основной");
+        assert_eq!(list[2].to_string(), "Monitor 2, 1920×1080");
+        assert_eq!(list[1].to_string(), "Monitor 1, 1920×1080, primary");
     }
 
     #[test]
@@ -263,7 +263,7 @@ mod tests {
         };
         assert_eq!(
             missing_saved(&rows, &saved).as_deref(),
-            Some("Game (не запущено)")
+            Some("Game (not running)")
         );
         assert!(rows[0].is(&rows[0].choice()));
         assert_eq!(missing_saved(&rows, &WindowChoice::ActiveGame), None);

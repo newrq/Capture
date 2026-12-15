@@ -1,4 +1,4 @@
-//! Log to a daily file in `%LOCALAPPDATA%\Capture\logs`, and to stderr in debug builds.
+//! Log to a daily file in `%LOCALAPPDATA%\Kuroclip\logs`, and to stderr in debug builds.
 
 use std::path::Path;
 
@@ -18,7 +18,7 @@ pub fn init(dir: &Path) -> Result<WorkerGuard> {
         .with_context(|| format!("cannot create log folder {}", dir.display()))?;
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("capture")
+        .filename_prefix("kuroclip")
         .filename_suffix("log")
         .max_log_files(KEEP_FILES)
         .build(dir)

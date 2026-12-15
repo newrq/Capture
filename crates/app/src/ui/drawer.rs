@@ -114,7 +114,7 @@ fn panel<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
         .style(theme::outline)
         .on_press(Message::DrawerCancel);
     let header = row![
-        text(strings::CLIP_SETTINGS).size(22),
+        text(strings::clip_settings()).size(22),
         space().width(Length::Fill),
         close
     ]
@@ -142,7 +142,7 @@ fn panel<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
     };
 
     let title = field(
-        strings::FIELD_TITLE,
+        strings::field_title(),
         text_input("", &draft.title)
             .on_input(Message::DrawerTitle)
             .padding([12, 14])
@@ -151,9 +151,9 @@ fn panel<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
             .into(),
     );
     let description = field(
-        strings::FIELD_DESCRIPTION,
+        strings::field_description(),
         text_editor(&draft.description)
-            .placeholder(strings::DESCRIPTION_PLACEHOLDER)
+            .placeholder(strings::description_placeholder())
             .on_action(Message::DrawerDescription)
             .height(88)
             .padding([12, 14])
@@ -187,7 +187,7 @@ fn panel<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
         .style(theme::fill(white(0.1), theme::PILL))
         .into()
     });
-    let input = text_input(strings::NEW_TAG_PLACEHOLDER, &draft.tag_input)
+    let input = text_input(strings::new_tag_placeholder(), &draft.tag_input)
         .on_input(Message::DrawerTagInput)
         .on_submit(Message::DrawerAddTag)
         .id(TAG_INPUT)
@@ -214,11 +214,11 @@ fn panel<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
             .wrap(),
         );
     }
-    let tags = field(strings::FIELD_TAGS, tags.into());
+    let tags = field(strings::field_tags(), tags.into());
 
     let favorite = container(
         row![
-            text(strings::IN_FAVORITES),
+            text(strings::in_favorites()),
             space().width(Length::Fill),
             switch(
                 if draft.favorite { 1.0 } else { 0.0 },
@@ -233,13 +233,13 @@ fn panel<'a>(app: &'a App, draft: &'a Draft) -> Element<'a, Message> {
     .style(theme::well(16.0));
 
     let save = button(
-        container(text(strings::SAVE).font(theme::font(Weight::Semibold))).center(Length::Fill),
+        container(text(strings::save()).font(theme::font(Weight::Semibold))).center(Length::Fill),
     )
     .width(Length::Fill)
     .height(48)
     .style(theme::primary)
     .on_press(Message::DrawerSave);
-    let cancel = button(container(text(strings::CANCEL)).center_y(Length::Fill))
+    let cancel = button(container(text(strings::cancel())).center_y(Length::Fill))
         .height(48)
         .padding([0, 22])
         .style(theme::outline)

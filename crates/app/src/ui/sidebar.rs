@@ -35,19 +35,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let count = app.items.len().to_string();
     let mut items: Vec<Element<'_, Message>> = vec![
-        logo.into(),
+        row![logo].extend(app.updates.indicator(app.now)).into(),
         nav_item(
             app,
             Page::Library,
             icons::LIBRARY,
-            strings::NAV_LIBRARY,
+            strings::nav_library(),
             Some(count),
         ),
         nav_item(
             app,
             Page::Settings,
             icons::SETTINGS,
-            strings::NAV_SETTINGS,
+            strings::nav_settings(),
             None,
         ),
     ];
@@ -63,7 +63,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Page::Settings => {
             items.push(space().height(Length::Fill).into());
             items.push(
-                container(caption(strings::SAVED_INSTANTLY))
+                container(caption(strings::saved_instantly()))
                     .padding([0, 14])
                     .into(),
             );
@@ -120,7 +120,7 @@ fn tags_header(app: &App) -> Element<'_, Message> {
     };
     let content = row![
         icon(icons::TAG, 18.0, SOFT),
-        text(strings::NAV_TAGS)
+        text(strings::nav_tags())
             .font(theme::font(Weight::Medium))
             .color(SOFT),
         space().width(Length::Fill),
@@ -194,7 +194,7 @@ fn disk_card(app: &App) -> Element<'_, Message> {
     let limit = app.settings.storage.limit_gb;
     let ratio = used as f32 / (limit as f32 * 1024.0 * 1024.0 * 1024.0);
     let open = button(
-        container(text(strings::OPEN_CLIPS_FOLDER))
+        container(text(strings::open_clips_folder()))
             .center_x(Length::Fill)
             .center_y(Length::Fill),
     )
@@ -205,13 +205,13 @@ fn disk_card(app: &App) -> Element<'_, Message> {
     let level = library::query::usage_level(used, super::cleanup::limit_bytes(limit));
     let note = match level {
         _ if !app.settings.storage.limit_enabled => None,
-        library::query::Usage::Near => Some(strings::LIMIT_NEAR),
-        library::query::Usage::Over => Some(strings::LIMIT_OVER),
+        library::query::Usage::Near => Some(strings::limit_near()),
+        library::query::Usage::Over => Some(strings::limit_over()),
         library::query::Usage::Ok => None,
     };
     container(
         column![
-            text(strings::DISK_TITLE).font(theme::font(Weight::Medium)),
+            text(strings::disk_title()).font(theme::font(Weight::Medium)),
             caption(strings::disk_usage(used, limit)),
             bar(ratio.max(0.02), 4.0, SOFT),
         ]

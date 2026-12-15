@@ -19,6 +19,8 @@
 
 <img src=".github/assets/mascot.webp" align="right" width="220" alt="Yoru, the Kuroclip mascot: a chibi girl with cat ears and a camera" />
 
+
+
 Kuroclip is a Windows app that records your screen in the background. Press a hotkey and the last few minutes become a clip. It also takes screenshots, and keeps everything in a library with its own player.
 
 It doesn't inject anything into game processes. The screen is captured through Windows Graphics Capture or DXGI Desktop Duplication.

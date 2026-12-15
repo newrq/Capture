@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 pub use audio::NoiseConfig;
 pub use engine::{Command, Engine, EngineEvent, Failure, FailureKind};
-pub use kuroclip_core::settings::{Container, ImageFormat};
+pub use kuroclip_core::settings::{CaptureMethod, Container, ImageFormat};
 pub use record::{recording_path, recover_recordings};
 pub use shot::screenshot_once;
 
@@ -72,6 +72,9 @@ pub struct AudioConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineConfig {
     pub source: CaptureChoice,
+    /// With [`CaptureMethod::Dxgi`] monitors (and the active game's monitor) are duplicated;
+    /// a chosen window always goes through WGC.
+    pub method: CaptureMethod,
     /// FFmpeg video encoder name (from `media::probe_encoders`).
     pub encoder: String,
     pub fps: u32,
@@ -104,6 +107,7 @@ pub(crate) const MIC_BITRATE: usize = 96_000;
 /// Everything else is applied live with [`Engine::update`].
 pub fn needs_restart(old: &EngineConfig, new: &EngineConfig) -> bool {
     old.source != new.source
+        || old.method != new.method
         || old.encoder != new.encoder
         || old.fps != new.fps
         || old.bitrate != new.bitrate

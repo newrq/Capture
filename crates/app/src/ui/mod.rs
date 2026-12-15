@@ -44,7 +44,7 @@ use iced::window::{self, Direction};
 use iced::{Animation, Color, Element, Length, Padding, Size, Subscription, Task, Vector};
 pub use kuroclip_core::settings::Hotkey;
 use kuroclip_core::settings::{
-    CaptureSource, Codec, Container, ImageFormat, Language, Quality, StorageSettings,
+    CaptureMethod, CaptureSource, Codec, Container, ImageFormat, Language, Quality, StorageSettings,
 };
 use kuroclip_core::{AppPaths, Settings};
 
@@ -451,6 +451,7 @@ pub enum Message {
     Source(CaptureSource),
     Codec(Codec),
     Fps(u16),
+    CaptureMethod(CaptureMethod),
     Quality(Quality),
     Container(Container),
     LimitGb(u32),
@@ -1272,6 +1273,7 @@ impl App {
             Message::Source(v) => self.change(|s| s.capture.source = v),
             Message::Codec(v) => self.change(|s| s.capture.codec = v),
             Message::Fps(v) => self.change(|s| s.capture.fps = v),
+            Message::CaptureMethod(v) => self.change(|s| s.capture.method = v),
             Message::Quality(v) => self.change(|s| s.capture.quality = v),
             Message::Container(v) => self.change(|s| s.capture.container = v),
             Message::LimitGb(v) => self.change(|s| s.storage.limit_gb = v),
@@ -1767,6 +1769,7 @@ impl App {
             return Task::none();
         }
         let source = recorder::capture_choice(&self.settings);
+        let method = self.settings.capture.method;
         let game_hint = self.overlay.game_hint();
         let storage = &self.settings.storage;
         let (dir, format) = (storage.screenshots_dir.clone(), storage.screenshot_format);
@@ -1774,6 +1777,7 @@ impl App {
             background(move || {
                 replay::screenshot_once(
                     &source,
+                    method,
                     game_hint,
                     &dir,
                     format,
@@ -1800,6 +1804,9 @@ impl App {
             } => tracing::info!(width, height, encoder, gpu_frames, "buffer is recording"),
             EngineEvent::WaitingForWindow => {
                 self.show_toast(strings::waiting_window().to_owned(), None, now);
+            }
+            EngineEvent::DuplicationUnavailable => {
+                self.show_toast(strings::dxgi_unavailable().to_owned(), None, now);
             }
             EngineEvent::ClipSaved(path) => {
                 self.overlay_notice(overlay::SavedKind::Clip, &path, now);

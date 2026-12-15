@@ -175,6 +175,13 @@ pub fn game_window(hwnd: isize) -> Option<isize> {
     covers(&rect, &screen).then_some(hwnd.0 as isize)
 }
 
+/// Device name of the monitor a window is on (the nearest one when it is off screen).
+pub fn window_monitor(hwnd: isize) -> Option<String> {
+    // SAFETY: any window handle is accepted; the nearest monitor is always returned.
+    let monitor = unsafe { MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST) };
+    monitor_info(monitor).map(|(info, _)| info.id)
+}
+
 /// Whether `window` covers all of `screen`.
 fn covers(window: &RECT, screen: &RECT) -> bool {
     window.left <= screen.left

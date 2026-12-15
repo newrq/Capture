@@ -365,6 +365,15 @@ texts! {
     active_game_hint: "The fullscreen game that is open right now",
         "Игра на весь экран, которая сейчас открыта";
     refresh_windows: "Refresh list", "Обновить список";
+    capture_method: "Capture method", "Способ захвата";
+    capture_method_tip: "Windows records a monitor or a single window, but on Windows 10 it puts a yellow frame around what is recorded. Graphics card records the whole monitor without the frame; with “Active game” it records the monitor the game is on.",
+        "Windows записывает монитор или отдельное окно, но в Windows 10 обводит записываемое жёлтой рамкой. Видеокарта записывает монитор целиком и без рамки; при «Активной игре» записывается монитор, на котором открыта игра.";
+    method_wgc: "Windows", "Windows";
+    method_dxgi: "Graphics card", "Видеокарта";
+    method_window_note: "A single program window is always recorded with the Windows method.",
+        "Отдельное окно программы всегда записывается способом Windows.";
+    dxgi_unavailable: "Graphics card capture does not work on this PC, recording with Windows capture",
+        "Захват через видеокарту на этом компьютере не работает, записываем через Windows";
     no_windows: "No open windows found", "Открытых окон не найдено";
 
     video: "Video", "Видео";

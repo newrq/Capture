@@ -115,6 +115,18 @@ pub enum WindowChoice {
     Specific { exe: String, title: String },
 }
 
+/// How the screen is captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureMethod {
+    /// Windows Graphics Capture: monitors and windows. On Windows 10 it draws a yellow border
+    /// around what is captured.
+    #[default]
+    Wgc,
+    /// DXGI Desktop Duplication: whole monitors only, never a border.
+    Dxgi,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Codec {
@@ -165,6 +177,7 @@ pub struct CaptureSettings {
     /// Monitor device name (`\\.\DISPLAY1`); `None` is the primary monitor.
     pub monitor: Option<String>,
     pub window: WindowChoice,
+    pub method: CaptureMethod,
     pub codec: Codec,
     pub fps: u16,
     pub quality: Quality,
@@ -179,6 +192,7 @@ impl Default for CaptureSettings {
             source: CaptureSource::Monitor,
             monitor: None,
             window: WindowChoice::ActiveGame,
+            method: CaptureMethod::Wgc,
             codec: Codec::H264,
             fps: 60,
             quality: Quality::High,
@@ -480,6 +494,18 @@ mod tests {
         assert_eq!(s.hotkeys.overlay, "Alt+Z");
         assert!(s.general.overlay_rec && s.general.overlay_toasts);
         assert!(!s.general.autostart);
+    }
+
+    #[test]
+    fn capture_method_defaults_to_wgc_and_round_trips() {
+        let old: Settings = toml::from_str("[capture]\nfps = 30\n").unwrap();
+        assert_eq!(old.capture.method, CaptureMethod::Wgc);
+        let mut s = Settings::default();
+        s.capture.method = CaptureMethod::Dxgi;
+        let text = toml::to_string(&s).unwrap();
+        assert!(text.contains("method = \"dxgi\""));
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.capture.method, CaptureMethod::Dxgi);
     }
 
     #[test]

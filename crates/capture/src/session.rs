@@ -1,4 +1,5 @@
-//! A running Windows Graphics Capture session that keeps the newest frame on the GPU.
+//! A running capture session that keeps the newest frame on the GPU: Windows Graphics Capture,
+//! or DXGI Desktop Duplication for a whole monitor without the yellow border.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -20,6 +21,7 @@ use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows_core::{IInspectable, Interface};
 
+use crate::duplication::Duplication;
 use crate::targets::monitor_handle;
 use crate::{CaptureError, Gpu, Target};
 
@@ -37,14 +39,92 @@ pub struct Frame {
     pub seq: u64,
 }
 
-struct Shared {
-    latest: Mutex<Option<Frame>>,
-    pool_size: Mutex<SizeInt32>,
-    closed: AtomicBool,
+/// The newest frame of a session and whether its source is gone.
+#[derive(Default)]
+pub(crate) struct Latest {
+    pub(crate) frame: Mutex<Option<Frame>>,
+    pub(crate) closed: AtomicBool,
 }
 
 /// Captures one monitor or window until dropped.
 pub struct Session {
+    inner: Inner,
+}
+
+enum Inner {
+    Wgc(Wgc),
+    Duplication(Duplication),
+}
+
+impl Session {
+    /// Starts capturing `target` with Windows Graphics Capture. Frames arrive on a system
+    /// thread pool thread.
+    pub fn start(gpu: Arc<Gpu>, target: &Target) -> Result<Self, CaptureError> {
+        Wgc::start(gpu, target).map(|wgc| Self {
+            inner: Inner::Wgc(wgc),
+        })
+    }
+
+    /// Starts capturing a monitor (device name, `None` for the primary one) with DXGI Desktop
+    /// Duplication. Fails with [`CaptureError::Unsupported`] when this GPU cannot do it.
+    pub fn start_duplication(gpu: Arc<Gpu>, monitor: Option<&str>) -> Result<Self, CaptureError> {
+        Duplication::start(gpu, monitor).map(|duplication| Self {
+            inner: Inner::Duplication(duplication),
+        })
+    }
+
+    /// Whether this session uses DXGI Desktop Duplication.
+    pub fn is_duplication(&self) -> bool {
+        matches!(self.inner, Inner::Duplication(_))
+    }
+
+    /// Size of the captured item when the session started.
+    pub fn size(&self) -> (u32, u32) {
+        match &self.inner {
+            Inner::Wgc(wgc) => (wgc.width, wgc.height),
+            Inner::Duplication(duplication) => duplication.size(),
+        }
+    }
+
+    fn shared(&self) -> &Latest {
+        match &self.inner {
+            Inner::Wgc(wgc) => &wgc.shared.latest,
+            Inner::Duplication(duplication) => duplication.latest(),
+        }
+    }
+
+    /// The newest frame, if one arrived yet.
+    pub fn latest(&self) -> Option<Frame> {
+        lock(&self.shared().frame).clone()
+    }
+
+    /// Whether the captured window was closed (or the monitor unplugged).
+    pub fn is_closed(&self) -> bool {
+        self.shared().closed.load(Ordering::Relaxed)
+    }
+
+    /// Waits for the first frame, up to `timeout`.
+    pub fn wait_frame(&self, timeout: Duration) -> Result<Frame, CaptureError> {
+        let start = Instant::now();
+        loop {
+            if let Some(frame) = self.latest() {
+                return Ok(frame);
+            }
+            if start.elapsed() > timeout || self.is_closed() {
+                return Err(CaptureError::NoFrame);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+struct Shared {
+    latest: Latest,
+    pool_size: Mutex<SizeInt32>,
+}
+
+/// A Windows Graphics Capture session.
+struct Wgc {
     shared: Arc<Shared>,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
@@ -52,9 +132,8 @@ pub struct Session {
     height: u32,
 }
 
-impl Session {
-    /// Starts capturing `target`. Frames arrive on a system thread pool thread.
-    pub fn start(gpu: Arc<Gpu>, target: &Target) -> Result<Self, CaptureError> {
+impl Wgc {
+    fn start(gpu: Arc<Gpu>, target: &Target) -> Result<Self, CaptureError> {
         if !GraphicsCaptureSession::IsSupported()? {
             return Err(CaptureError::Unsupported);
         }
@@ -70,9 +149,8 @@ impl Session {
             size,
         )?;
         let shared = Arc::new(Shared {
-            latest: Mutex::new(None),
+            latest: Latest::default(),
             pool_size: Mutex::new(size),
-            closed: AtomicBool::new(false),
         });
 
         let on_frame = {
@@ -91,7 +169,7 @@ impl Session {
         let on_closed = {
             let shared = Arc::clone(&shared);
             TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
-                shared.closed.store(true, Ordering::Relaxed);
+                shared.latest.closed.store(true, Ordering::Relaxed);
                 Ok(())
             })
         };
@@ -118,38 +196,9 @@ impl Session {
             height: size.Height as u32,
         })
     }
-
-    /// Size of the captured item when the session started.
-    pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
-    /// The newest frame, if one arrived yet.
-    pub fn latest(&self) -> Option<Frame> {
-        lock(&self.shared.latest).clone()
-    }
-
-    /// Whether the captured window was closed (or the monitor unplugged).
-    pub fn is_closed(&self) -> bool {
-        self.shared.closed.load(Ordering::Relaxed)
-    }
-
-    /// Waits for the first frame, up to `timeout`.
-    pub fn wait_frame(&self, timeout: Duration) -> Result<Frame, CaptureError> {
-        let start = Instant::now();
-        loop {
-            if let Some(frame) = self.latest() {
-                return Ok(frame);
-            }
-            if start.elapsed() > timeout || self.is_closed() {
-                return Err(CaptureError::NoFrame);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
 }
 
-impl Drop for Session {
+impl Drop for Wgc {
     fn drop(&mut self) {
         let _ = self.session.Close();
         let _ = self.pool.Close();
@@ -157,7 +206,7 @@ impl Drop for Session {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic elsewhere cannot leave a texture handle half-written, so the value stays usable.
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -194,7 +243,7 @@ fn take_frame(
     unsafe { source.GetDesc(&mut desc) };
 
     {
-        let mut latest = lock(&shared.latest);
+        let mut latest = lock(&shared.latest.frame);
         let reuse = latest
             .as_ref()
             .filter(|f| texture_size(&f.texture) == (desc.Width, desc.Height))

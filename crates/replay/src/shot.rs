@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use capture::{Bgra, Gpu, Session, init_thread, read_bgra};
+use capture::{Bgra, Gpu, init_thread, read_bgra};
 use media::ImageKind;
 
-use crate::video::{initial_target, monitor_fallback};
-use crate::{CaptureChoice, ImageFormat, ReplayError};
+use crate::video::{Opener, initial_target};
+use crate::{CaptureChoice, CaptureMethod, ImageFormat, ReplayError};
 
 pub(crate) fn kind(format: ImageFormat) -> ImageKind {
     match format {
@@ -35,6 +35,7 @@ pub(crate) fn save(picture: &Bgra, format: ImageFormat, path: &Path) -> Result<(
 /// call it off the UI thread.
 pub fn screenshot_once(
     source: &CaptureChoice,
+    method: CaptureMethod,
     game_hint: Option<isize>,
     dir: &Path,
     format: ImageFormat,
@@ -43,13 +44,7 @@ pub fn screenshot_once(
     init_thread();
     let gpu = Arc::new(Gpu::new()?);
     let target = initial_target(source, game_hint).ok_or(ReplayError::NoWindow)?;
-    let session = match Session::start(Arc::clone(&gpu), &target) {
-        Ok(session) => session,
-        Err(capture::CaptureError::NoMonitor) => {
-            Session::start(Arc::clone(&gpu), &monitor_fallback())?
-        }
-        Err(err) => return Err(err.into()),
-    };
+    let (session, _) = Opener::new(method, source).open(&gpu, &target)?;
     let frame = session.wait_frame(Duration::from_secs(2))?;
     let picture = read_bgra(&gpu, &frame)?;
     let path = crate::naming::unique_path(

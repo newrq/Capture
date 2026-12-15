@@ -7,8 +7,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Padding};
 use kuroclip_core::settings::{
-    BACKGROUND_OPACITY_MIN, BUFFER_PRESETS, CaptureSource, Codec, Container, ImageFormat,
-    LIMIT_MAX_GB, LIMIT_MIN_GB, Language, Quality, VOLUME_MAX,
+    BACKGROUND_OPACITY_MIN, BUFFER_PRESETS, CaptureMethod, CaptureSource, Codec, Container,
+    ImageFormat, LIMIT_MAX_GB, LIMIT_MIN_GB, Language, Quality, VOLUME_MAX,
 };
 
 use library::query::{Usage, total_size, usage_level};
@@ -467,6 +467,34 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
     } else {
         window_list(app)
     };
+    let method_choice = |method, label: &str| {
+        (
+            label.to_owned(),
+            capture.method == method,
+            true,
+            Message::CaptureMethod(method),
+        )
+    };
+    let mut method = column![
+        row![
+            text(strings::capture_method()).color(SOFT),
+            help(strings::capture_method_tip())
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        choices(vec![
+            method_choice(CaptureMethod::Wgc, strings::method_wgc()),
+            method_choice(CaptureMethod::Dxgi, strings::method_dxgi()),
+        ]),
+    ]
+    .spacing(8);
+    let one_program = matches!(
+        capture.window,
+        kuroclip_core::settings::WindowChoice::Specific { .. }
+    );
+    if capture.method == CaptureMethod::Dxgi && !monitor && one_program {
+        method = method.push(caption(strings::method_window_note()));
+    }
     let source = column![
         h2(strings::what_to_record()),
         row![
@@ -475,6 +503,7 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
         ]
         .spacing(6),
         target,
+        method,
     ]
     .spacing(14);
 

@@ -1,8 +1,10 @@
-//! Screen capture for Kuroclip: Windows Graphics Capture of a monitor or a window.
+//! Screen capture for Kuroclip: Windows Graphics Capture of a monitor or a window, or DXGI
+//! Desktop Duplication of a monitor.
 //!
 //! Frames stay on the GPU: one D3D11 device ([`Gpu`]) is shared by capture and the encoder.
 
 mod d3d;
+mod duplication;
 mod icon;
 mod readback;
 mod session;
@@ -13,7 +15,8 @@ pub use icon::Icon;
 pub use readback::{Bgra, read_bgra};
 pub use session::{Frame, Session};
 pub use targets::{
-    MonitorInfo, Target, WindowInfo, active_game, find_window, game_window, monitors, windows,
+    MonitorInfo, Target, WindowInfo, active_game, find_window, game_window, monitors,
+    window_monitor, windows,
 };
 
 use thiserror::Error;

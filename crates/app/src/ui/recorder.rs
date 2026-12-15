@@ -145,6 +145,7 @@ pub fn engine_config(
     let storage = &settings.storage;
     Some(EngineConfig {
         source: capture_choice(settings),
+        method: capture.method,
         encoder: encoder.to_owned(),
         fps: u32::from(capture.fps),
         bitrate: u64::from(capture.quality.bitrate_mbps()) * 1_000_000,

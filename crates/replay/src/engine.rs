@@ -64,6 +64,8 @@ pub enum EngineEvent {
     },
     /// The chosen window is not open; recording starts when it appears.
     WaitingForWindow,
+    /// Graphics card capture (DXGI) does not work here; Windows capture is used instead.
+    DuplicationUnavailable,
     ClipSaved(PathBuf),
     ScreenshotSaved(PathBuf),
     /// The recording file is open; its name once it is done.
@@ -90,6 +92,7 @@ pub(crate) enum Msg {
     VideoFailed(ReplayError),
     AudioFailed(ReplayError),
     WaitingForWindow,
+    DuplicationUnavailable,
     Shot(Bgra),
     ShotFailed(ReplayError),
     /// A save thread finished with this file name (successfully or not).
@@ -196,6 +199,7 @@ fn run(
     let live = Arc::new(Mutex::new(LiveAudio::of(&config.audio)));
     let video_job = VideoJob {
         source: config.source.clone(),
+        method: config.method,
         game_hint: config.game_hint,
         encoder: config.encoder.clone(),
         fps: config.fps,
@@ -314,6 +318,9 @@ impl State {
             }
             Msg::WaitingForWindow => {
                 let _ = self.events.send(EngineEvent::WaitingForWindow);
+            }
+            Msg::DuplicationUnavailable => {
+                let _ = self.events.send(EngineEvent::DuplicationUnavailable);
             }
             Msg::Command(Command::SaveClip) => self.save_clip(),
             Msg::Command(Command::Screenshot) => {
@@ -504,11 +511,12 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::{AudioConfig, CaptureChoice, Container, ImageFormat, NoiseConfig};
+    use crate::{AudioConfig, CaptureChoice, CaptureMethod, Container, ImageFormat, NoiseConfig};
 
     fn config(dir: &std::path::Path) -> EngineConfig {
         EngineConfig {
             source: CaptureChoice::Monitor(None),
+            method: CaptureMethod::Wgc,
             encoder: media::probe_encoders().h264.unwrap().into(),
             fps: 30,
             bitrate: 4_000_000,
@@ -566,6 +574,9 @@ mod tests {
         let mut hinted = old.clone();
         hinted.game_hint = Some(42);
         assert!(!crate::needs_restart(&old, &hinted));
+        let mut dxgi = old.clone();
+        dxgi.method = CaptureMethod::Dxgi;
+        assert!(crate::needs_restart(&old, &dxgi));
     }
 
     /// With the buffer off the engine records only on command; stopping the engine saves the file.
@@ -648,6 +659,34 @@ mod tests {
             media::probe(&shot.unwrap()).unwrap().kind,
             media::MediaKind::Image
         );
+        drop(engine);
+        // Stopping deletes the buffer segments.
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("buffer"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    /// Graphics card capture records a still desktop too: frames come only on changes.
+    #[test]
+    fn records_a_clip_with_graphics_card_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path());
+        config.method = CaptureMethod::Dxgi;
+        let (engine, events) = Engine::start(config).unwrap();
+        wait_for(&events, |e| matches!(e, EngineEvent::Started { .. }));
+        std::thread::sleep(Duration::from_secs(3));
+        engine.send(Command::SaveClip);
+        let EngineEvent::ClipSaved(clip) =
+            wait_for(&events, |e| matches!(e, EngineEvent::ClipSaved(_)))
+        else {
+            unreachable!()
+        };
+        let input = ffmpeg_next::format::input(&clip).unwrap();
+        let seconds = input.duration() as f64 / 1_000_000.0;
+        assert!((1.5..=4.5).contains(&seconds), "clip is {seconds} s");
         drop(engine);
         // Stopping deletes the buffer segments.
         assert_eq!(

@@ -7,14 +7,15 @@ use std::time::{Duration, Instant};
 
 use audio::now_100ns;
 use capture::{
-    Frame, Gpu, Session, Target, active_game, find_window, game_window, init_thread, read_bgra,
+    CaptureError, Frame, Gpu, Session, Target, active_game, find_window, game_window, init_thread,
+    read_bgra,
 };
 use encoder::{EncoderConfig, VideoEncoder};
 
 use crate::clip::StreamInfo;
 use crate::engine::Msg;
 use crate::ring::VIDEO_STREAM;
-use crate::{CaptureChoice, ReplayError};
+use crate::{CaptureChoice, CaptureMethod, ReplayError};
 
 /// How often the target is checked (active game changed, window closed or reopened).
 const CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -26,6 +27,7 @@ pub(crate) enum VideoCmd {
 
 pub(crate) struct VideoJob {
     pub source: CaptureChoice,
+    pub method: CaptureMethod,
     pub game_hint: Option<isize>,
     pub encoder: String,
     pub fps: u32,
@@ -55,6 +57,67 @@ pub(crate) fn monitor_fallback() -> Target {
     Target::Monitor(None)
 }
 
+/// How a capture is started: the method and whether a game window means its monitor.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Opener {
+    pub method: CaptureMethod,
+    /// With DXGI and "active game": the game's monitor is duplicated, since DXGI cannot
+    /// capture a single window. A chosen window keeps WGC.
+    pub game_monitor: bool,
+}
+
+impl Opener {
+    pub fn new(method: CaptureMethod, source: &CaptureChoice) -> Self {
+        Self {
+            method,
+            game_monitor: *source == CaptureChoice::ActiveGame,
+        }
+    }
+
+    /// What is actually captured for `target`: with DXGI a game window becomes its monitor.
+    fn captured(&self, target: &Target) -> Target {
+        match target {
+            Target::Window(hwnd) if self.method == CaptureMethod::Dxgi && self.game_monitor => {
+                Target::Monitor(capture::window_monitor(*hwnd))
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// Starts capturing `target`; an unplugged monitor falls back to the primary one.
+    /// The flag tells that DXGI was asked for but did not work, so WGC runs instead.
+    pub fn open(&self, gpu: &Arc<Gpu>, target: &Target) -> Result<(Session, bool), CaptureError> {
+        match self.open_exactly(gpu, target) {
+            Err(CaptureError::NoMonitor) => {
+                tracing::warn!(?target, "monitor not found, recording the primary one");
+                self.open_exactly(gpu, &monitor_fallback())
+            }
+            other => other,
+        }
+    }
+
+    fn open_exactly(
+        &self,
+        gpu: &Arc<Gpu>,
+        target: &Target,
+    ) -> Result<(Session, bool), CaptureError> {
+        let mut fell_back = false;
+        if self.method == CaptureMethod::Dxgi
+            && let Target::Monitor(id) = self.captured(target)
+        {
+            match Session::start_duplication(Arc::clone(gpu), id.as_deref()) {
+                Ok(session) => return Ok((session, false)),
+                Err(CaptureError::NoMonitor) => return Err(CaptureError::NoMonitor),
+                Err(err) => {
+                    tracing::warn!(error = %err, "graphics card capture is not available, using Windows capture");
+                    fell_back = true;
+                }
+            }
+        }
+        Session::start(Arc::clone(gpu), target).map(|session| (session, fell_back))
+    }
+}
+
 pub(crate) fn run(job: VideoJob) {
     let out = job.out.clone();
     if let Err(err) = run_inner(job) {
@@ -65,23 +128,33 @@ pub(crate) fn run(job: VideoJob) {
 
 struct Capture {
     gpu: Arc<Gpu>,
+    opener: Opener,
     session: Option<Session>,
     target: Option<Target>,
+    /// The UI was told that DXGI does not work here; once per engine is enough.
+    told_fallback: bool,
+    out: Sender<Msg>,
 }
 
 impl Capture {
     /// Starts capturing `target`; an unplugged monitor falls back to the primary one.
     fn switch(&mut self, target: Target) {
+        // Another game on the same monitor: the running duplication already shows it.
+        if let (Some(session), Some(current)) = (&self.session, &self.target)
+            && session.is_duplication()
+            && !session.is_closed()
+            && self.opener.captured(current) == self.opener.captured(&target)
+        {
+            self.target = Some(target);
+            return;
+        }
         self.session = None;
-        let started = match Session::start(Arc::clone(&self.gpu), &target) {
-            Err(capture::CaptureError::NoMonitor) => {
-                tracing::warn!(?target, "monitor not found, recording the primary one");
-                Session::start(Arc::clone(&self.gpu), &monitor_fallback())
-            }
-            other => other,
-        };
-        match started {
-            Ok(session) => {
+        match self.opener.open(&self.gpu, &target) {
+            Ok((session, fell_back)) => {
+                if fell_back && !self.told_fallback {
+                    self.told_fallback = true;
+                    let _ = self.out.send(Msg::DuplicationUnavailable);
+                }
                 self.session = Some(session);
                 self.target = Some(target);
             }
@@ -130,8 +203,11 @@ fn run_inner(job: VideoJob) -> Result<(), ReplayError> {
     let gpu = Arc::new(Gpu::new()?);
     let mut cap = Capture {
         gpu: Arc::clone(&gpu),
+        opener: Opener::new(job.method, &job.source),
         session: None,
         target: None,
+        told_fallback: false,
+        out: job.out.clone(),
     };
 
     // A chosen window that is not open yet: wait for it.

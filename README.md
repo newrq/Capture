@@ -7,7 +7,7 @@
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?style=for-the-badge&logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-07405E?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 
-[![Version](https://img.shields.io/badge/version-1.0.1-ff8fab?style=for-the-badge)](https://github.com/newrq/Kuroclip/releases)
+[![Version](https://img.shields.io/badge/version-1.0.2-ff8fab?style=for-the-badge)](https://github.com/newrq/Kuroclip/releases)
 [![License](https://img.shields.io/badge/code-GPL--3.0-ff8fab?style=for-the-badge)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-ff8fab?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/howoka)
 [![Last commit](https://img.shields.io/github/last-commit/newrq/Kuroclip?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Kuroclip/commits/main)
@@ -21,10 +21,10 @@
 
 Kuroclip is a Windows app that records your screen in the background. Press a hotkey and the last few minutes become a clip. It also takes screenshots, and keeps everything in a library with its own player.
 
-It doesn't inject anything into game processes. The screen is captured through Windows Graphics Capture.
+It doesn't inject anything into game processes. The screen is captured through Windows Graphics Capture or DXGI Desktop Duplication.
 
-> [!WARNING]
-> Kuroclip is at 1.0.0-rc.1, close to its first release. Everything below works, but there is no published installer yet, and so far it's only been tested on an NVIDIA GPU.
+> [!NOTE]
+> You can [download Kuroclip](#download) ready to use, as an installer or a portable build. So far it's only been tested on an NVIDIA GPU.
 
 ## Features
 
@@ -32,6 +32,7 @@ Done:
 
 - A replay buffer that keeps the last 30 seconds to 60 minutes of your screen on disk. The video is already encoded, so saving a clip just copies it into a file and is almost instant.
 - Capture of a whole monitor, one window, or whatever fullscreen game is in front
+- Two capture methods. Windows records a monitor or a single window; on Windows 10 it draws a yellow frame around what is recorded. Graphics card (DXGI) records the whole monitor without the frame on any Windows version.
 - Hardware encoding on NVIDIA, AMD and Intel GPUs. Frames stay in video memory on their way to the encoder; without a hardware encoder it falls back to the CPU (OpenH264).
 - Three audio tracks in every clip: game and mic mixed together, game only, and mic only. Other players play the mix; in Kuroclip you can set game and mic volume separately.
 - Noise suppression for the microphone (RNNoise) with strength, a voice gate and a mic check that lets you hear yourself
@@ -55,6 +56,15 @@ Planned:
 
 ## Getting started
 
+### Download
+
+Get the latest version from the [Releases](https://github.com/newrq/Kuroclip/releases/latest) page. There are two files:
+
+- `Kuroclip-<version>-setup.exe` installs Kuroclip for your user, without administrator rights.
+- `Kuroclip-<version>-portable.zip` needs no installation. Unpack it anywhere and run `kuroclip.exe`.
+
+You need Windows 10 (1903 or later) or Windows 11, 64-bit. If you'd rather build Kuroclip yourself, read on.
+
 ### Prerequisites
 
 - Windows 10 (1903 or later) or Windows 11, 64-bit
@@ -70,7 +80,7 @@ Planned:
 1. Clone the repository:
    ```
    git clone https://github.com/newrq/Kuroclip.git
-   cd Capture
+   cd Kuroclip
    ```
 2. Download `ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip` from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) and unpack the contents of its top folder into `third_party/ffmpeg/`.
 3. Run the app:
@@ -89,13 +99,13 @@ With [Inno Setup 6](https://jrsoftware.org/isinfo.php) installed, run:
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
 
-It builds a release, puts the program, the FFmpeg DLLs and the license files into `dist\Kuroclip` and writes `dist\Kuroclip-<version>-setup.exe`. The installer works per user, without administrator rights. Only an installed (release) build adds itself to autostart; debug builds and runs with `--data-dir` never do.
+It builds a release, puts the program, the FFmpeg DLLs and the license files into `dist\Kuroclip`, packs that folder into `dist\Kuroclip-<version>-portable.zip` and writes `dist\Kuroclip-<version>-setup.exe`. The installer works per user, without administrator rights. Only an installed (release) build adds itself to autostart; debug builds and runs with `--data-dir` never do.
 
 ## Usage
 
 Clips and screenshots live in `Videos\Kuroclip` and `Videos\Kuroclip\Screenshots` by default. You can change both folders in the settings. Kuroclip watches these folders, so files you copy there show up in the library on their own.
 
-The replay buffer starts with the app. Its length, the capture source and the video quality are under Settings → Recording.
+The replay buffer starts with the app. Its length, the capture source, the capture method and the video quality are under Settings → Recording. If you see a yellow frame around the screen on Windows 10, switch the capture method to Graphics card.
 
 Default hotkeys (you can change them in Settings → Hotkeys):
 
@@ -123,7 +133,7 @@ In the player:
 </p>
 
 - [iced](https://github.com/iced-rs/iced) for the UI
-- Windows Graphics Capture and Direct3D 11 for the screen, WASAPI for audio
+- Windows Graphics Capture, DXGI Desktop Duplication and Direct3D 11 for the screen, WASAPI for audio
 - [FFmpeg](https://ffmpeg.org/) for encoding, decoding, trimming and thumbnails, used under the LGPL as shared DLLs
 - [nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust port of RNNoise, for microphone noise suppression
 - SQLite for the library index

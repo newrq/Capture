@@ -1,6 +1,7 @@
 # Builds a release of Kuroclip and its installer.
 #   powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
-# Result: dist\Kuroclip (the files) and dist\Kuroclip-<version>-setup.exe (needs Inno Setup 6).
+# Result: dist\Kuroclip (the files), dist\Kuroclip-<version>-portable.zip and
+# dist\Kuroclip-<version>-setup.exe (needs Inno Setup 6).
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -35,6 +36,12 @@ Copy-Item 'LICENSE-ARTWORK' (Join-Path $licenses 'LICENSE-Kuroclip-artwork.txt')
 Copy-Item (Join-Path $ffmpeg 'LICENSE.txt') (Join-Path $licenses 'LICENSE-FFmpeg.txt')
 Copy-Item 'crates\app\assets\fonts\OFL.txt' (Join-Path $licenses 'LICENSE-Onest-font.txt')
 Copy-Item 'installer\THIRD-PARTY.txt' $licenses
+
+# The portable build: the same files in a zip, inside a Kuroclip folder.
+$zip = Join-Path $root "dist\Kuroclip-$version-portable.zip"
+if (Test-Path $zip) { Remove-Item -Force $zip }
+Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+Write-Host "Portable: dist\Kuroclip-$version-portable.zip"
 
 $iscc = @(
     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",

@@ -17,8 +17,8 @@ AppName=Kuroclip
 AppVersion={#AppVersion}
 AppVerName=Kuroclip {#AppVersion}
 AppPublisher=Kuroclip
-AppPublisherURL=https://github.com/newrq/Capture
-AppSupportURL=https://github.com/newrq/Capture/issues
+AppPublisherURL=https://github.com/newrq/Kuroclip
+AppSupportURL=https://github.com/newrq/Kuroclip/issues
 ; Per-user install: no administrator rights, like the app's own data.
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\Kuroclip

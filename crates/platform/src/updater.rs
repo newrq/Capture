@@ -63,7 +63,7 @@ fn select(data: &Value, current: &str) -> Option<Release> {
             .chars()
             .take(4000)
             .collect(),
-        url: format!("https://github.com/newrq/Capture/releases/download/{tag}/{name}"),
+        url: format!("https://github.com/newrq/Kuroclip/releases/download/{tag}/{name}"),
         size,
         hash: hash.into(),
     })
@@ -87,7 +87,7 @@ fn get(url: &str, seconds: u64) -> Result<ureq::Body, Error> {
 
 pub fn latest() -> Result<Option<Release>, Error> {
     let mut body = get(
-        "https://api.github.com/repos/newrq/Capture/releases/latest",
+        "https://api.github.com/repos/newrq/Kuroclip/releases/latest",
         15,
     )?;
     let data = serde_json::from_reader(body.with_config().limit(2 * 1024 * 1024).reader())?;

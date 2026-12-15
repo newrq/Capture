@@ -17,9 +17,9 @@ Rust libraries
   similar permissive licenses, among them iced, wgpu, windows, ffmpeg-next, rusqlite (SQLite,
   public domain), nnnoiseless (BSD-3-Clause), notify, trash, rfd, serde, toml, tracing and
   chrono. The complete list with versions is in Cargo.lock in the source code:
-  https://github.com/newrq/Capture
+  https://github.com/newrq/Kuroclip
 
 The Kuroclip code is free software under the GNU General Public License version 3
-(see LICENSE-Kuroclip.txt). Source code: https://github.com/newrq/Capture
+(see LICENSE-Kuroclip.txt). Source code: https://github.com/newrq/Kuroclip
 The mascot Yoru, the app icon and logo are not covered by the GPL: all rights to them are
 reserved (see LICENSE-Kuroclip-artwork.txt).

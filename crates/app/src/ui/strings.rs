@@ -82,7 +82,7 @@ macro_rules! texts {
 
 pub const APP_NAME: &str = "Kuroclip";
 /// The project page (source code, releases, issues).
-pub const SOURCE_URL: &str = "https://github.com/newrq/Capture";
+pub const SOURCE_URL: &str = "https://github.com/newrq/Kuroclip";
 
 // ---- Sidebar ----
 texts! {

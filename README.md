@@ -7,11 +7,11 @@
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?style=for-the-badge&logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-07405E?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 
-[![Version](https://img.shields.io/badge/version-1.0.0-ff8fab?style=for-the-badge)](https://github.com/newrq/Capture/releases)
+[![Version](https://img.shields.io/badge/version-1.0.1-ff8fab?style=for-the-badge)](https://github.com/newrq/Kuroclip/releases)
 [![License](https://img.shields.io/badge/code-GPL--3.0-ff8fab?style=for-the-badge)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-ff8fab?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/howoka)
-[![Last commit](https://img.shields.io/github/last-commit/newrq/Capture?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Capture/commits/main)
-[![Stars](https://img.shields.io/github/stars/newrq/Capture?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Capture/stargazers)
+[![Last commit](https://img.shields.io/github/last-commit/newrq/Kuroclip?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Kuroclip/commits/main)
+[![Stars](https://img.shields.io/github/stars/newrq/Kuroclip?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Kuroclip/stargazers)
 
 [Features](#features) • [Getting started](#getting-started) • [Usage](#usage) • [Built with](#built-with)
 
@@ -69,7 +69,7 @@ Planned:
 
 1. Clone the repository:
    ```
-   git clone https://github.com/newrq/Capture.git
+   git clone https://github.com/newrq/Kuroclip.git
    cd Capture
    ```
 2. Download `ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip` from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) and unpack the contents of its top folder into `third_party/ffmpeg/`.

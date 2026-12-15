@@ -1831,6 +1831,7 @@ impl App {
                 match saved {
                     Some(path) if broke => {
                         tracing::info!(path = %path.display(), "recording cut short");
+                        self.send(Command::Rescan);
                         self.show_toast(strings::recording_failed().to_owned(), None, now);
                         self.notify_windows(strings::recording_failed());
                     }
@@ -1909,6 +1910,9 @@ impl App {
     /// Sound and message after a clip or screenshot is saved, as the settings ask.
     fn saved(&mut self, text: &str, path: &std::path::Path, now: Instant) {
         tracing::info!(path = %path.display(), "saved");
+        // The folder watcher may miss the file (the folder did not exist when it started,
+        // or Windows dropped the change); ask the library to look again.
+        self.send(Command::Rescan);
         let general = &self.settings.general;
         if general.sound_on_save {
             platform::play_chime();

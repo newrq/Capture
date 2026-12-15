@@ -113,6 +113,7 @@ pub fn spawn(
         jobs,
         tx: tx.clone(),
         watcher: None,
+        watched: Vec::new(),
         started: false,
         pending: HashSet::new(),
         failed: HashMap::new(),
@@ -150,6 +151,9 @@ struct Worker {
     jobs: mpsc::Sender<Job>,
     tx: mpsc::Sender<Msg>,
     watcher: Option<Debouncer<RecommendedWatcher, RecommendedCache>>,
+    /// The folders the watcher covers. A folder that does not exist yet (a fresh install has
+    /// no clip folder until the first save) is picked up by a later rescan.
+    watched: Vec<PathBuf>,
     /// The first scan is reported as one snapshot.
     started: bool,
     /// Items waiting for a thumbnail.
@@ -235,6 +239,9 @@ impl Worker {
 
     /// Matches the index with the folders and reports what changed.
     fn rescan(&mut self) {
+        if self.existing_roots() != self.watched {
+            self.watch();
+        }
         if let Err(err) = self.try_rescan() {
             self.report(&err);
         }
@@ -375,8 +382,18 @@ impl Worker {
         Ok(())
     }
 
+    /// The library folders that exist right now.
+    fn existing_roots(&self) -> Vec<PathBuf> {
+        [&self.config.roots.clips, &self.config.roots.screenshots]
+            .into_iter()
+            .filter(|root| root.is_dir())
+            .cloned()
+            .collect()
+    }
+
     fn watch(&mut self) {
         self.watcher = None;
+        self.watched.clear();
         let tx = self.tx.clone();
         let mut debouncer =
             match new_debouncer(DEBOUNCE, None, move |result: DebounceEventResult| {
@@ -390,12 +407,14 @@ impl Worker {
                     return;
                 }
             };
-        let roots = [&self.config.roots.clips, &self.config.roots.screenshots];
-        for root in roots.into_iter().filter(|root| root.is_dir()) {
+        let roots = self.existing_roots();
+        for root in &roots {
             if let Err(err) = debouncer.watch(root, RecursiveMode::Recursive) {
                 tracing::warn!(error = %err, path = %root.display(), "cannot watch folder");
             }
         }
+        tracing::debug!(?roots, "watching the clip folders");
+        self.watched = roots;
         self.watcher = Some(debouncer);
     }
 
@@ -552,6 +571,22 @@ mod tests {
         write_png(&f.clips.join("b.png"), 16, 16, [0, 0, 0], [9, 9, 9]).unwrap();
         let item = upserted_with(&f.events, |i| i.path.ends_with("b.png"));
         assert_eq!(item.title, "b");
+    }
+
+    #[test]
+    fn folder_created_after_start_is_watched() {
+        // A fresh install: the clip folder appears only with the first saved clip.
+        let f = start(|clips| std::fs::remove_dir(clips).unwrap());
+        assert!(snapshot(&f.events).is_empty());
+
+        std::fs::create_dir_all(&f.clips).unwrap();
+        write_png(&f.clips.join("first.png"), 16, 16, [0, 0, 0], [9, 9, 9]).unwrap();
+        f.handle.send(Command::Rescan).unwrap();
+        upserted_with(&f.events, |i| i.path.ends_with("first.png"));
+
+        // Later files show up without a command: the new folder is watched now.
+        write_png(&f.clips.join("second.png"), 16, 16, [0, 0, 0], [9, 9, 9]).unwrap();
+        upserted_with(&f.events, |i| i.path.ends_with("second.png"));
     }
 
     #[test]

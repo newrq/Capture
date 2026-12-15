@@ -122,7 +122,7 @@ checksum = "fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9"
 
 [[package]]
 name = "app"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "audio",
@@ -367,7 +367,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "nnnoiseless",
  "thiserror 2.0.21",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "capture"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -1121,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "editor"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "encoder",
  "ffmpeg-next",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "encoder"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "capture",
  "ffmpeg-next",
@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "kuroclip-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "directories",
  "serde",
@@ -2409,7 +2409,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "library"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "media",
  "notify",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "media"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ffmpeg-next",
  "tempfile",
@@ -3529,7 +3529,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "kuroclip-core",
  "semver",
@@ -3545,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "player"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "audio",
  "ffmpeg-next",
@@ -3956,7 +3956,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "replay"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "audio",
  "capture",

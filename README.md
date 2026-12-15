@@ -143,4 +143,6 @@ In the player:
 
 The mascot artwork and the app icon are not covered by the GPL. All rights to them are reserved.
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Q3L02CDR5A)
+
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:ff8fab,100:ffd1dc&height=110&section=footer" alt="" width="100%" />

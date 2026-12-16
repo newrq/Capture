@@ -244,6 +244,20 @@ impl Worker {
         }
         if let Err(err) = self.try_rescan() {
             self.report(&err);
+            if !self.started {
+                // The UI waits for the first snapshot to stop showing "loading": send what
+                // the index has rather than leave it waiting.
+                self.started = true;
+                let roots = &self.config.roots;
+                let items = self
+                    .db
+                    .items()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|item| in_roots(&item.path, roots))
+                    .collect();
+                self.send(Event::Snapshot(items));
+            }
         }
     }
 

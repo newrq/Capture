@@ -136,6 +136,9 @@ texts! {
     copied: "Copied, ready to paste into Discord", "Скопировано — можно вставить в Discord";
     copy_failed: "Could not copy the file", "Не удалось скопировать файл";
     empty_title: "No clips yet", "Клипов пока нет";
+    library_loading: "Loading the library…", "Загружаем библиотеку…";
+    library_loading_hint: "Clips appear as soon as the folder is read.",
+        "Клипы появятся, как только папка будет прочитана.";
     nothing_found: "Nothing found", "Ничего не нашлось";
     nothing_found_hint: "Try another name or reset the filters.",
         "Попробуйте другое название или сбросьте фильтры.";

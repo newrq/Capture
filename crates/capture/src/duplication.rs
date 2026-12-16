@@ -154,9 +154,14 @@ struct Output {
     height: u32,
     /// The desktop without the cursor: the picture to draw a moved cursor on again.
     clean: ID3D11Texture2D,
-    /// The published picture with the cursor. Recreated with every new output, so a frame
-    /// handed out before a mode change keeps its own size. Not GDI-compatible: the encoder's
-    /// video processor refuses such textures.
+    /// Whether `clean` holds a desktop picture yet; until then it is black.
+    has_picture: bool,
+    /// Where the picture with the cursor is put together, out of the encoder's sight.
+    work: ID3D11Texture2D,
+    /// The published picture with the cursor, only ever changed by one whole copy of `work`,
+    /// so the encoder never sees it half-drawn (without the cursor). Recreated with every new
+    /// output, so a frame handed out before a mode change keeps its own size. Not
+    /// GDI-compatible: the encoder's video processor refuses such textures.
     shown: ID3D11Texture2D,
 }
 
@@ -193,6 +198,8 @@ impl Output {
                 width,
                 height,
                 clean: new_texture(gpu, width, height, false)?,
+                has_picture: false,
+                work: new_texture(gpu, width, height, false)?,
                 shown: new_texture(gpu, width, height, false)?,
             });
         }
@@ -241,15 +248,20 @@ impl Output {
             let desktop: ID3D11Texture2D = resource.cast()?;
             // SAFETY: same size and format (the duplication's own mode); the context locks itself.
             unsafe { gpu.context.CopyResource(&self.clean, &desktop) };
+            self.has_picture = true;
         }
         let first = lock(&latest.frame).is_none();
-        if !(picture_changed || cursor_changed || first) {
+        if !should_publish(self.has_picture, picture_changed || cursor_changed, first) {
             return Ok(());
         }
         // SAFETY: same size and format; the context locks itself.
-        unsafe { gpu.context.CopyResource(&self.shown, &self.clean) };
-        cursor.draw(gpu, &self.shown, (self.width, self.height), self.origin);
+        unsafe { gpu.context.CopyResource(&self.work, &self.clean) };
+        cursor.draw(gpu, &self.work, (self.width, self.height), self.origin);
         let mut frame = lock(&latest.frame);
+        // One copy is one command on the self-locking context: the encoder gets the old
+        // picture or the new one, never the desktop with the cursor not drawn yet.
+        // SAFETY: same size and format; the context locks itself.
+        unsafe { gpu.context.CopyResource(&self.shown, &self.work) };
         let seq = frame.as_ref().map_or(1, |f| f.seq + 1);
         *frame = Some(Frame {
             texture: self.shown.clone(),
@@ -259,6 +271,13 @@ impl Output {
         });
         Ok(())
     }
+}
+
+/// Whether a new frame goes out. Nothing goes out before the first desktop picture: a
+/// (re)opened duplication may first report only the cursor, and publishing the still-black
+/// texture then recorded a black screen until something on the monitor changed.
+fn should_publish(has_picture: bool, changed: bool, first: bool) -> bool {
+    has_picture && (changed || first)
 }
 
 /// Side of the square the cursor is drawn in; Windows cursors at their largest size fit.
@@ -465,6 +484,16 @@ mod tests {
 
         assert!(patch_area(-300, 0, size).is_none());
         assert!(patch_area(1920, 0, size).is_none());
+    }
+
+    #[test]
+    fn nothing_is_published_before_the_desktop_picture() {
+        // A cursor-only first frame used to publish a black texture.
+        assert!(!should_publish(false, true, true));
+        assert!(!should_publish(false, false, true));
+        assert!(should_publish(true, false, true));
+        assert!(should_publish(true, true, false));
+        assert!(!should_publish(true, false, false));
     }
 
     #[test]

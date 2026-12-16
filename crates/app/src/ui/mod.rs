@@ -412,6 +412,8 @@ pub enum Message {
     Filter(Filter),
     Sort(SortOrder),
     Hover(Option<ItemId>),
+    /// The clip grid scrolled to this offset from the top.
+    GridScrolled(f32),
     ToggleFavorite(ItemId),
     AskDelete(ItemId),
     CancelDelete,
@@ -558,6 +560,8 @@ pub struct App {
     tag: Option<String>,
     tags_open: bool,
     hover: Option<ItemId>,
+    /// How far the clip grid is scrolled; only the rows in sight are built.
+    grid_scroll: f32,
     /// The regular recording in progress, as the UI sees it.
     recording: Option<RecordingState>,
     /// The recording ended by a failure: its end is reported as such.
@@ -681,6 +685,7 @@ impl App {
             tag: None,
             tags_open: true,
             hover: None,
+            grid_scroll: 0.0,
             recording: None,
             recording_broke: false,
             glow_from: glow,
@@ -760,6 +765,7 @@ impl App {
                 | Message::Tick(_)
                 | Message::MicLevels
                 | Message::Hover(_)
+                | Message::GridScrolled(_)
                 | Message::PreviewTick
                 | Message::Playback(playback::Msg::Tick)
                 | Message::Overlay(overlay::Msg::Level | overlay::Msg::SizeTick)
@@ -999,6 +1005,7 @@ impl App {
                 self.filter = filter;
             }
             Message::Sort(sort) => self.sort = sort,
+            Message::GridScrolled(offset) => self.grid_scroll = offset,
             Message::Hover(id) => {
                 // A card on its way to the recycle bin no longer reacts.
                 let leaving = id.is_some_and(|id| self.leaving.contains(id));

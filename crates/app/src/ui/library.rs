@@ -459,6 +459,19 @@ fn grid_layer(app: &App) -> Element<'_, Message> {
 
 fn grid(app: &App) -> Element<'_, Message> {
     let clips = visible(app);
+    if !app.items_loaded {
+        // The worker reads the folders in the background; the window stays responsive.
+        return container(
+            column![
+                text(strings::library_loading()).size(18),
+                caption(strings::library_loading_hint()),
+            ]
+            .spacing(8)
+            .align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into();
+    }
     if app.items.is_empty() {
         return container(
             column![
@@ -493,23 +506,59 @@ fn grid(app: &App) -> Element<'_, Message> {
     responsive(move |size| {
         let columns = (((size.width + GAP) / (CARD_MIN + GAP)).floor() as usize).max(1);
         let width = (size.width - GAP * (columns - 1) as f32) / columns as f32;
-        let rows = clips.chunks(columns).map(|chunk| {
+        let row_h = card_height(width) + GAP;
+        let total = clips.len().div_ceil(columns);
+        // Only the rows in sight (and a few around them) are built: a library of hundreds
+        // of clips used to lay out and draw every card on every animation frame.
+        let shown = rows_in_sight(app.grid_scroll, size.height, row_h, total);
+        let spacer = |rows: usize| space().height(rows as f32 * row_h);
+        let mut lines = column![spacer(shown.start)];
+        for chunk in clips.chunks(columns).take(shown.end).skip(shown.start) {
             let mut line = row![].spacing(GAP);
             for clip in chunk {
                 line = line.push(card(app, clip, width));
             }
-            line.into()
-        });
-        scrollable(column(rows).spacing(GAP).padding(Padding {
+            lines = lines.push(container(line).height(row_h));
+        }
+        lines = lines.push(spacer(total - shown.end));
+        scrollable(lines.padding(Padding {
             bottom: 8.0,
             ..Padding::ZERO
         }))
         .spacing(6)
+        .on_scroll(|viewport| Message::GridScrolled(viewport.absolute_offset().y))
         .style(theme::scroll)
         .height(Length::Fill)
         .into()
     })
     .into()
+}
+
+/// Rows built beyond each edge of the view, so a fast scroll does not show empty space.
+const OVERSCAN_ROWS: usize = 2;
+/// Height of the title and date lines under a thumbnail.
+const INFO_HEIGHT: f32 = 40.0;
+
+/// Height of a card `width` wide: fixed, so rows out of sight can be replaced by space.
+fn card_height(width: f32) -> f32 {
+    7.0 + thumb_height(width) + 10.0 + INFO_HEIGHT + 12.0
+}
+
+fn thumb_height(width: f32) -> f32 {
+    (width - 14.0) * 9.0 / 16.0
+}
+
+/// The rows of `row_h` pixels (out of `total`) to build when the grid is scrolled `offset`
+/// pixels down and shows `view` pixels of it.
+fn rows_in_sight(offset: f32, view: f32, row_h: f32, total: usize) -> std::ops::Range<usize> {
+    if row_h <= 0.0 || total == 0 {
+        return 0..total;
+    }
+    let first = (offset.max(0.0) / row_h).floor() as usize;
+    let last = ((offset.max(0.0) + view.max(0.0)) / row_h).ceil() as usize;
+    let start = first.saturating_sub(OVERSCAN_ROWS).min(total);
+    let end = (last + OVERSCAN_ROWS).min(total).max(start);
+    start..end
 }
 
 fn thumb_background(stops: &[(f32, Color)]) -> Background {
@@ -526,7 +575,7 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
     let t = app.anims.t(AnimKey::Card(clip.id), hovered, app.now);
     // New cards fade in and rise; deleted ones fade out before they go.
     let appear = app.anims.t(AnimKey::Appear(clip.id), true, app.now);
-    let thumb_h = (width - 14.0) * 9.0 / 16.0;
+    let thumb_h = thumb_height(width);
 
     let preview = app.preview_frame(clip.id);
     let scene: Element<'a, Message> = match &clip.thumb {
@@ -688,7 +737,8 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
         ],
     ]
     .spacing(3)
-    .padding([0, 6]);
+    .padding([0, 6])
+    .height(INFO_HEIGHT);
 
     let body = container(column![layers, info].spacing(10))
         .padding(Padding {
@@ -698,6 +748,7 @@ fn card<'a>(app: &'a App, clip: &'a Item, width: f32) -> Element<'a, Message> {
             left: 7.0,
         })
         .width(width)
+        .height(card_height(width))
         .style(fade_style(theme::card(t), appear));
     let body = super::shift::shift(body, iced::Vector::new(0.0, 8.0 * (1.0 - appear)));
     mouse_area(body)
@@ -716,6 +767,19 @@ pub fn local_time(ms: i64) -> chrono::DateTime<chrono::Local> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_rows_in_sight_are_built() {
+        // 100 rows of 200 px, a 600 px view at the top: 3 rows in sight plus 2 below.
+        assert_eq!(rows_in_sight(0.0, 600.0, 200.0, 100), 0..5);
+        // Scrolled to the middle: 2 rows of margin on each side.
+        assert_eq!(rows_in_sight(2000.0, 600.0, 200.0, 100), 8..15);
+        // At the end the range stops at the last row.
+        assert_eq!(rows_in_sight(19_500.0, 600.0, 200.0, 100), 95..100);
+        // A stale offset past the end (the list got shorter) builds nothing, not a panic.
+        assert_eq!(rows_in_sight(50_000.0, 600.0, 200.0, 3), 3..3);
+        assert_eq!(rows_in_sight(0.0, 600.0, 200.0, 0), 0..0);
+    }
 
     #[test]
     fn newly_visible_only_new() {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use capture::{Frame, Gpu};
 use ffmpeg_next::software::scaling;
-use ffmpeg_next::{Dictionary, Packet, Rational, codec, encoder, ffi, format, frame};
+use ffmpeg_next::{Dictionary, Packet, Rational, codec, encoder, ffi, format, frame, picture};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, ID3D11Texture2D,
@@ -48,6 +48,17 @@ pub struct VideoEncoder {
     frame: frame::Video,
     time_base: Rational,
     name: String,
+    /// Keyframe spacing in `pts` units (one second) and the last forced keyframe.
+    key_every: i64,
+    last_key: Option<i64>,
+}
+
+/// Whether the frame at `pts` must be a keyframe: the first one, then one per second of
+/// video time. Recordings, the replay ring and seeking all count on that, and the GOP size
+/// alone is not enough: it counts frames, not time (dropped frames stretch it), and some
+/// drivers ignore it (AMF HEVC).
+fn needs_keyframe(last_key: Option<i64>, pts: i64, key_every: i64) -> bool {
+    last_key.is_none_or(|last| pts - last >= key_every || pts < last)
 }
 
 impl VideoEncoder {
@@ -89,6 +100,8 @@ impl VideoEncoder {
             frame: frame::Video::empty(),
             time_base: Rational(1, config.fps as i32),
             name: config.name.clone(),
+            key_every: i64::from(config.fps),
+            last_key: None,
         })
     }
 
@@ -137,16 +150,25 @@ impl VideoEncoder {
             frame: frame::Video::new(format::Pixel::NV12, config.width, config.height),
             time_base: Rational(1, config.fps as i32),
             name: config.name.clone(),
+            key_every: i64::from(config.fps),
+            last_key: None,
         })
     }
 
     /// Encodes `frame` with presentation time `pts` (in frames, see [`Self::time_base`]).
     pub fn encode(&mut self, frame: &Frame, pts: i64) -> Result<(), EncoderError> {
+        let kind = if needs_keyframe(self.last_key, pts, self.key_every) {
+            self.last_key = Some(pts);
+            picture::Type::I
+        } else {
+            picture::Type::None
+        };
         match &mut self.mode {
             Mode::Gpu { pool } => {
                 let (texture, index) = pool.fill(&mut self.frame)?;
                 self.converter.convert(frame, &texture, index)?;
                 self.frame.set_pts(Some(pts));
+                self.frame.set_kind(kind);
                 self.encoder.send_frame(&self.frame)?;
             }
             Mode::Memory {
@@ -168,6 +190,7 @@ impl VideoEncoder {
                     None => &mut self.frame,
                 };
                 out.set_pts(Some(pts));
+                out.set_kind(kind);
                 self.encoder.send_frame(out)?;
             }
         }
@@ -254,7 +277,13 @@ fn open(
 fn options(name: &str) -> Dictionary<'static> {
     let mut dict = Dictionary::new();
     let pairs: &[(&str, &str)] = if name.ends_with("_nvenc") {
-        &[("preset", "p4"), ("tune", "hq"), ("rc", "vbr")]
+        &[
+            ("preset", "p4"),
+            ("tune", "hq"),
+            ("rc", "vbr"),
+            // Keyframes asked for by `encode` become IDR frames, which the muxers mark as keys.
+            ("forced-idr", "1"),
+        ]
     } else if name.ends_with("_amf") {
         &[
             ("usage", "transcoding"),
@@ -262,7 +291,7 @@ fn options(name: &str) -> Dictionary<'static> {
             ("rc", "vbr_peak"),
         ]
     } else if name.ends_with("_qsv") {
-        &[("preset", "veryfast")]
+        &[("preset", "veryfast"), ("forced_idr", "1")]
     } else if name == "libopenh264" {
         &[("rc_mode", "bitrate"), ("allow_skip_frames", "0")]
     } else {
@@ -362,6 +391,10 @@ mod tests {
     use super::*;
 
     fn encode_frames(name: &str, force_memory: bool) -> Vec<(i64, bool)> {
+        encode_frames_at(name, force_memory, (0..65).collect())
+    }
+
+    fn encode_frames_at(name: &str, force_memory: bool, times: Vec<i64>) -> Vec<(i64, bool)> {
         init_thread();
         let gpu = Arc::new(Gpu::new().unwrap());
         let session = Session::start(Arc::clone(&gpu), &Target::Monitor(None)).unwrap();
@@ -381,7 +414,7 @@ mod tests {
         assert_eq!(enc.is_gpu(), !force_memory && !name.starts_with("lib"));
         let mut packets = Vec::new();
         let mut sink = |p: Packet| packets.push((p.pts().unwrap_or(-1), p.is_key()));
-        for pts in 0..65 {
+        for pts in times {
             enc.encode(&frame, pts).unwrap();
             enc.receive(&mut sink);
         }
@@ -425,5 +458,42 @@ mod tests {
     #[test]
     fn software_fallback_encodes() {
         assert_keyframes_every_second(&encode_frames("libopenh264", false));
+    }
+
+    #[test]
+    fn keyframes_follow_video_time() {
+        assert!(needs_keyframe(None, 0, 30));
+        assert!(!needs_keyframe(Some(0), 29, 30));
+        assert!(needs_keyframe(Some(0), 30, 30));
+        // Dropped frames: the next frame after a second has passed is the keyframe.
+        assert!(needs_keyframe(Some(0), 45, 30));
+        // Time went back (a new clock): start over.
+        assert!(needs_keyframe(Some(100), 5, 30));
+    }
+
+    #[test]
+    fn hevc_hardware_encoder_makes_keyframes_every_second() {
+        // AMF HEVC ignored the GOP size: long recordings got almost no keyframes.
+        let Some(name) = media::probe_encoders()
+            .hevc
+            .filter(|n| !n.starts_with("lib"))
+        else {
+            return;
+        };
+        assert_keyframes_every_second(&encode_frames(name, false));
+    }
+
+    #[test]
+    fn keyframes_come_every_second_with_dropped_frames() {
+        let Some(name) = media::probe_encoders()
+            .h264
+            .filter(|n| !n.starts_with("lib"))
+        else {
+            return;
+        };
+        // A slow machine: only every 7th frame time gets a frame.
+        let packets = encode_frames_at(name, false, (0..200).step_by(7).collect());
+        let keys: Vec<i64> = packets.iter().filter(|p| p.1).map(|p| p.0).collect();
+        assert_eq!(keys, [0, 35, 70, 105, 140, 175]);
     }
 }

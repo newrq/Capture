@@ -7,7 +7,7 @@
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?style=for-the-badge&logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-07405E?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 
-[![Version](https://img.shields.io/badge/version-1.0.2-ff8fab?style=for-the-badge)](https://github.com/newrq/Kuroclip/releases)
+[![Version](https://img.shields.io/badge/version-1.0.4-ff8fab?style=for-the-badge)](https://github.com/newrq/Kuroclip/releases)
 [![License](https://img.shields.io/badge/code-GPL--3.0-ff8fab?style=for-the-badge)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-ff8fab?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/howoka)
 [![Last commit](https://img.shields.io/github/last-commit/newrq/Kuroclip?style=for-the-badge&color=ff8fab)](https://github.com/newrq/Kuroclip/commits/main)

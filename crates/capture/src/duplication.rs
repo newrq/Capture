@@ -122,6 +122,16 @@ fn run(gpu: &Gpu, monitor: Option<&str>, latest: &Latest, stop: &AtomicBool, rea
     while !stop.load(Ordering::Relaxed) {
         if let Err(err) = output.next(gpu, latest, &mut cursor) {
             tracing::info!(error = %err, "duplication lost, opening it again");
+            // The lost duplication has to go before a new one is made: while it was alive,
+            // every new duplication of the output was lost at once, about a thousand times a
+            // second (a flickering cursor on screen) until the capture was restarted.
+            let useless = !output.has_picture;
+            drop(output);
+            if useless {
+                // Lost before it gave a single picture: whatever the cause, opening it again
+                // at once would only spin.
+                std::thread::sleep(REOPEN_EVERY);
+            }
             match reopen(gpu, monitor, stop) {
                 Some(again) => output = again,
                 None => break,

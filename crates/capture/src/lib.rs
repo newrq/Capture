@@ -10,12 +10,12 @@ mod readback;
 mod session;
 mod targets;
 
-pub use d3d::{Gpu, init_thread};
+pub use d3d::{Gpu, init_thread, vendor};
 pub use icon::Icon;
 pub use readback::{Bgra, read_bgra};
 pub use session::{Frame, Session};
 pub use targets::{
-    MonitorInfo, Target, WindowInfo, active_game, find_window, game_window, monitors,
+    MonitorInfo, Target, WindowInfo, active_game, find_window, game_window, monitor_size, monitors,
     window_monitor, windows,
 };
 
@@ -27,6 +27,10 @@ pub enum CaptureError {
     Windows(#[from] windows_core::Error),
     #[error("screen capture is not supported on this Windows version")]
     Unsupported,
+    /// Graphics card capture is not possible for the moment (the lock screen or a UAC prompt
+    /// is in front, a display mode change, another program holds the duplication).
+    #[error("graphics card capture is not available right now: {0}")]
+    NotNow(windows_core::Error),
     #[error("the monitor was not found")]
     NoMonitor,
     #[error("the window was not found")]

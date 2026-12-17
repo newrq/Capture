@@ -61,6 +61,14 @@ pub fn monitors() -> Vec<MonitorInfo> {
     list
 }
 
+/// Size of a monitor by device name (`None`: the primary one), or `None` when it is not
+/// plugged in.
+pub fn monitor_size(id: Option<&str>) -> Option<(u32, u32)> {
+    monitor_handle(id)
+        .and_then(monitor_info)
+        .map(|(info, _)| (info.width, info.height))
+}
+
 /// The monitor handle for a device name; `None` asks for the primary monitor.
 pub(crate) fn monitor_handle(id: Option<&str>) -> Option<HMONITOR> {
     let handles = monitor_handles();

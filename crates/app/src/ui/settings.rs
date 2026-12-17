@@ -69,11 +69,26 @@ fn buffer_warnings<'a>(app: &App) -> Vec<Element<'a, Message>> {
     if disk.hdd {
         out.push(warning(strings::buffer_on_hdd()));
     }
-    let need = u64::from(app.settings.capture.buffer_size_mb()) * 1_000_000 + BUFFER_SPARE;
+    let (width, height) = picture_size(app);
+    let need =
+        u64::from(app.settings.capture.buffer_size_mb(width, height)) * 1_000_000 + BUFFER_SPARE;
     if disk.free < need {
         out.push(warning(strings::buffer_low_space(disk.free)));
     }
     out
+}
+
+/// The picture the buffer holds, for its size estimate: the chosen monitor, otherwise the
+/// primary one (games run there as a rule); 1080p until the monitors are known.
+fn picture_size(app: &App) -> (u32, u32) {
+    let capture = &app.settings.capture;
+    let chosen = (capture.source == CaptureSource::Monitor)
+        .then_some(capture.monitor.as_deref())
+        .flatten()
+        .and_then(|id| app.monitors.iter().find(|m| m.id == id));
+    chosen
+        .or_else(|| app.monitors.iter().find(|m| m.primary))
+        .map_or((1920, 1080), |m| (m.width, m.height))
 }
 
 /// Width at which two sections fit side by side.
@@ -441,7 +456,10 @@ fn recording<'a>(app: &'a App, wide: bool, width: f32) -> Element<'a, Message> {
             .align_y(Alignment::Center),
         );
     }
-    buffer = buffer.push(caption(strings::buffer_estimate(capture.buffer_size_mb())));
+    let (picture_w, picture_h) = picture_size(app);
+    buffer = buffer.push(caption(strings::buffer_estimate(
+        capture.buffer_size_mb(picture_w, picture_h),
+    )));
     for line in buffer_warnings(app) {
         buffer = buffer.push(line);
     }

@@ -12,8 +12,16 @@ pub const CHANNELS: usize = 2;
 pub const BLOCK: usize = 1024;
 /// Gaps up to this many samples (10 ms) are timing jitter, not missing sound.
 const JITTER: i64 = 480;
+/// A device clock runs a little fast or slow against the system clock (often 10–100 ppm),
+/// so its sound drifts away from its time stamps. Past this many samples (5 ms) the drift is
+/// taken back one sample per packet, which nobody hears, instead of waiting until it is
+/// [`JITTER`] and then jumping by 10 ms (a click every minute or two).
+const DRIFT: i64 = 240;
 /// How far behind the clock a silent source is filled with zeros (200 ms).
 pub const LATENCY: i64 = 9_600;
+/// A clock jump larger than this (10 s: the PC slept, the thread stood still) is not filled
+/// with silence: it would be gigabytes of zeros after a night of sleep. Both tracks move on.
+const MAX_GAP: i64 = 10 * SAMPLE_RATE as i64;
 
 /// One source's samples (interleaved stereo) from position `front` on.
 #[derive(Debug, Default)]
@@ -38,6 +46,9 @@ impl Aligner {
     /// Adds interleaved stereo `samples` that belong at `pos`.
     fn push(&mut self, samples: &[f32], pos: i64) {
         let frames = (samples.len() / CHANNELS) as i64;
+        if frames == 0 {
+            return;
+        }
         let gap = pos - self.end();
         let skip = if gap > JITTER {
             self.pad(gap);
@@ -45,6 +56,13 @@ impl Aligner {
         } else if gap < -JITTER {
             // Sound that overlaps what is already there (or is already played out): drop it.
             (-gap).min(frames)
+        } else if gap > DRIFT {
+            // The device runs slow: its first sample once more.
+            self.buf.extend(&samples[..CHANNELS]);
+            0
+        } else if gap < -DRIFT {
+            // The device runs fast: one sample less.
+            1
         } else {
             0
         };
@@ -52,6 +70,13 @@ impl Aligner {
         let skip = skip.max((self.front - pos).clamp(0, frames)) as usize;
         self.buf
             .extend(&samples[skip * CHANNELS..frames as usize * CHANNELS]);
+    }
+
+    /// Drops everything before `pos` and starts there.
+    fn skip_to(&mut self, pos: i64) {
+        let gone = usize::try_from(pos - self.front).unwrap_or(0) * CHANNELS;
+        self.buf.drain(..gone.min(self.buf.len()));
+        self.front = pos;
     }
 
     fn pad(&mut self, frames: i64) {
@@ -112,15 +137,18 @@ impl Mixer {
     }
 
     pub fn push_game(&mut self, samples: &[f32], pos: i64) {
+        self.catch_up(pos);
         self.game.push(samples, pos);
     }
 
     pub fn push_mic(&mut self, samples: &[f32], pos: i64) {
+        self.catch_up(pos);
         self.mic.push(samples, pos);
     }
 
     /// The next block if both tracks have one, given the current clock position `now`.
     pub fn pull(&mut self, now: i64) -> Option<&Block> {
+        self.catch_up(now - LATENCY);
         self.game.fill_to(now - LATENCY);
         self.mic.fill_to(now - LATENCY);
         let need = self.game.front + BLOCK as i64;
@@ -142,6 +170,21 @@ impl Mixer {
             *m = (*g + *c).clamp(-1.0, 1.0);
         }
         Some(&self.block)
+    }
+
+    /// After a clock jump (sleep, a stalled thread) both tracks move on to `pos` instead of
+    /// filling the gap with silence. The blocks then jump ahead in time; the AAC streams and
+    /// players take that as a pause.
+    fn catch_up(&mut self, pos: i64) {
+        // Both tracks always share the front: blocks are taken from both at once.
+        if pos - self.game.front > MAX_GAP {
+            tracing::info!(
+                seconds = (pos - self.game.front) / i64::from(SAMPLE_RATE),
+                "the audio clock jumped ahead (sleep?), skipping the gap"
+            );
+            self.game.skip_to(pos);
+            self.mic.skip_to(pos);
+        }
     }
 }
 
@@ -238,5 +281,86 @@ mod tests {
     fn position_converts_100ns_ticks() {
         assert_eq!(position(10_000_000), 48_000);
         assert_eq!(position(10_000), 48);
+    }
+
+    /// The PC slept for an hour with the engine running: the gap used to become gigabytes of
+    /// zeros in memory (and over 20 GB after a night, which ended the process).
+    #[test]
+    fn a_clock_jump_is_not_filled_with_silence() {
+        let mut m = Mixer::new();
+        m.push_game(&stereo(BLOCK, 0.5), 0);
+        m.push_mic(&stereo(BLOCK, 0.5), 0);
+        assert!(m.pull(BLOCK as i64).is_some());
+        let hour = 3600 * i64::from(SAMPLE_RATE);
+        assert!(m.pull(hour).is_none());
+        assert!(m.game.buf.len() <= BLOCK * CHANNELS && m.mic.buf.len() <= BLOCK * CHANNELS);
+        // Sound after the wake-up goes on from where it belongs.
+        m.push_game(&stereo(BLOCK, 0.5), hour - LATENCY);
+        m.push_mic(&stereo(BLOCK, 0.5), hour - LATENCY);
+        let block = m.pull(hour + BLOCK as i64).unwrap();
+        assert_eq!(block.pos, hour - LATENCY);
+        assert_eq!(block.game[0], 0.5);
+        // A device that comes back with a late time stamp does not pad the gap either.
+        let later = 2 * hour;
+        m.push_game(&stereo(BLOCK, 0.5), later);
+        assert!(m.game.buf.len() <= 2 * BLOCK * CHANNELS);
+    }
+
+    /// Feeds 10 ms packets whose time stamps run `ppm` ahead of (or behind) their samples
+    /// for `seconds`, taking blocks out [`LATENCY`] behind, as [`Mixer::pull`] does. Every
+    /// sample carries its own number, so the result shows each repeat, skip or inserted
+    /// silence. Returns the largest step between neighbouring samples that came out, whether
+    /// any silence was inserted, and how far the end drifted from the time stamps.
+    fn drifting(ppm: f64, seconds: usize) -> (f32, bool, i64) {
+        let mut a = Aligner::new(0);
+        let mut block = [0.0f32; BLOCK * CHANNELS];
+        let step = 480.0 * (1.0 + ppm / 1e6);
+        let (mut pos, mut number) = (0.0f64, 1.0f32);
+        let (mut last, mut widest, mut silence) = (0.0f32, 0.0f32, false);
+        let behind = LATENCY as usize * CHANNELS;
+        for _ in 0..seconds * 100 {
+            let mut packet = Vec::with_capacity(480 * CHANNELS);
+            for _ in 0..480 {
+                packet.extend([number, number]);
+                number += 1.0;
+            }
+            a.push(&packet, pos.round() as i64);
+            pos += step;
+            while a.buf.len() >= block.len() + behind {
+                a.take(&mut block);
+                for frame in block.chunks_exact(CHANNELS) {
+                    if frame[0] == 0.0 {
+                        silence = true;
+                        continue;
+                    }
+                    if last > 0.0 {
+                        widest = widest.max(frame[0] - last);
+                    }
+                    last = frame[0];
+                }
+            }
+        }
+        (widest, silence, pos.round() as i64 - a.end())
+    }
+
+    #[test]
+    fn a_slow_device_clock_is_followed_without_gaps() {
+        // 300 ppm slow: unchecked, a 10 ms gap of silence every half a minute.
+        let (widest, silence, behind) = drifting(300.0, 200);
+        assert!(!silence, "silence was inserted");
+        assert!(widest <= 1.0, "samples were skipped: {widest}");
+        assert!(behind.abs() <= DRIFT + 1, "{behind}");
+    }
+
+    #[test]
+    fn a_fast_device_clock_is_followed_without_jumps() {
+        // 300 ppm fast: unchecked, 10 ms of sound cut out every half a minute.
+        let (widest, silence, ahead) = drifting(-300.0, 200);
+        assert!(!silence);
+        assert!(
+            widest <= 2.0,
+            "more than one sample skipped at once: {widest}"
+        );
+        assert!(ahead.abs() <= DRIFT + 1, "{ahead}");
     }
 }

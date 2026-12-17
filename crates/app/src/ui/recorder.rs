@@ -5,6 +5,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iced::Task;
 use iced::futures::channel::mpsc;
@@ -220,9 +221,53 @@ pub struct Recorder {
     held: Vec<Combo>,
     /// A regular recording is wanted: told to every engine that starts, and no restarts meanwhile.
     recording: bool,
+    /// The settings of the last engine started, and when.
+    last_start: Option<(EngineConfig, Instant)>,
+    /// The video of an engine failed: with the same settings a new one starts at this time.
+    retry_at: Option<Instant>,
+    /// Failures in a row, for the growing pause.
+    failures: usize,
 }
 
+/// Pauses before a new engine after its video failed, one more step per failure in a row:
+/// a GPU driver reset passes in seconds, an encoder that never opens must not restart all the
+/// time.
+const RETRY_STEPS: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(600),
+];
+/// An engine that ran this long before it failed starts the count over.
+const HEALTHY_RUN: Duration = Duration::from_secs(120);
+
 impl Recorder {
+    /// The engine's video stopped (a GPU driver reset, an encoder error): before, the buffer
+    /// stayed dead until the app was restarted. Now the engine stops and a new one starts after
+    /// a pause.
+    pub fn video_failed(&mut self) -> Task<Message> {
+        let healthy = self
+            .last_start
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= HEALTHY_RUN);
+        if healthy {
+            self.failures = 0;
+        }
+        let pause = RETRY_STEPS[self.failures.min(RETRY_STEPS.len() - 1)];
+        self.failures += 1;
+        self.retry_at = Some(Instant::now() + pause);
+        tracing::info!(
+            seconds = pause.as_secs(),
+            "the capture stopped; a new one starts after a pause"
+        );
+        self.stop()
+    }
+
+    /// A failed engine waits for its pause to end (the UI then ticks to start it).
+    pub fn retry_pending(&self) -> bool {
+        self.retry_at.is_some() && self.engine.is_none()
+    }
+
     pub fn connect(&mut self, bridge: Bridge) {
         self.bridge = Some(bridge);
     }
@@ -279,6 +324,16 @@ impl Recorder {
             (None, None) => Task::none(),
             (Some(_), None) => self.stop(),
             (None, Some(config)) => {
+                // After a failure the same settings wait out the pause; changed ones may well
+                // be the fix, so they start at once.
+                let same = self
+                    .last_start
+                    .as_ref()
+                    .is_some_and(|(last, _)| *last == config);
+                if same && self.retry_at.is_some_and(|at| Instant::now() < at) {
+                    return Task::none();
+                }
+                self.retry_at = None;
                 self.start(config);
                 Task::none()
             }
@@ -315,6 +370,7 @@ impl Recorder {
 
     fn start(&mut self, config: EngineConfig) {
         let Some(bridge) = &self.bridge else { return };
+        self.last_start = Some((config.clone(), Instant::now()));
         match Engine::start(config.clone()) {
             Ok((engine, events)) => {
                 let sink = bridge.events.clone();

@@ -48,6 +48,9 @@ pub struct Ring {
     closed: VecDeque<Info>,
     current: Option<(SegmentWriter, Info)>,
     pins: Arc<AtomicUsize>,
+    /// Segments dropped by [`Ring::clear`] while a clip was being saved from them: deleted
+    /// once nothing pins them.
+    doomed: Vec<PathBuf>,
 }
 
 /// File names the ring owns; nothing else in the folder is ever deleted.
@@ -71,6 +74,7 @@ impl Ring {
             closed: VecDeque::new(),
             current: None,
             pins: Arc::new(AtomicUsize::new(0)),
+            doomed: Vec::new(),
         })
     }
 
@@ -132,11 +136,44 @@ impl Ring {
         }
     }
 
-    /// Closes the current segment and deletes all segment files.
+    /// Closes the current segment and deletes all segment files. Segments a clip is being
+    /// saved from stay until the save is done ([`Ring::collect`] deletes them then).
     pub fn clear(&mut self) {
-        self.current = None;
+        let current = self.current.take().map(|(_, info)| info);
+        if self.pins.load(Ordering::Acquire) > 0 {
+            self.doomed
+                .extend(self.closed.drain(..).chain(current).map(|info| info.path));
+            return;
+        }
         self.closed.clear();
+        self.doomed.clear();
         remove_leftovers(&self.dir);
+    }
+
+    /// Deletes the segments [`Ring::clear`] had to keep, once no clip is saved from them.
+    pub fn collect(&mut self) {
+        if self.pins.load(Ordering::Acquire) > 0 {
+            return;
+        }
+        for path in self.doomed.drain(..) {
+            if let Err(err) = std::fs::remove_file(&path) {
+                tracing::warn!(error = %err, path = %path.display(), "cannot delete a segment");
+            }
+        }
+    }
+
+    /// Stops writing the current segment after a failed write. What it holds stays readable
+    /// (a record cut short at its end is skipped); the next keyframe starts a new segment.
+    pub fn abandon_current(&mut self) {
+        if let Some((writer, info)) = self.current.take() {
+            drop(writer);
+            self.closed.push_back(info);
+        }
+    }
+
+    /// Whether a segment is being written (false after a failed write until a keyframe).
+    pub fn is_writing(&self) -> bool {
+        self.current.is_some()
     }
 
     fn list(&self) -> Vec<&Info> {
@@ -148,8 +185,10 @@ impl Ring {
 
     fn rotate(&mut self, start: f64) -> io::Result<()> {
         if let Some((mut writer, info)) = self.current.take() {
-            writer.flush()?;
+            // Kept even when the flush fails: the file is the ring's to delete later.
+            let flushed = writer.flush();
             self.closed.push_back(info);
+            flushed?;
         }
         let path = self.dir.join(format!("seg-{:08}.bin", self.next_index));
         self.next_index += 1;
@@ -171,6 +210,7 @@ impl Ring {
         if self.pins.load(Ordering::Acquire) > 0 {
             return;
         }
+        self.collect();
         loop {
             let list = self.list();
             let Some(last) = list.last() else { return };
@@ -305,6 +345,37 @@ mod tests {
         fill(&mut ring, 0, 2);
         ring.clear();
         assert_eq!(segment_files(dir.path()), 1);
+    }
+
+    #[test]
+    fn clearing_keeps_what_a_clip_is_saved_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ring = Ring::new(dir.path(), 5, Rational(1, 10)).unwrap();
+        fill(&mut ring, 0, 4);
+        let snap = ring.snapshot(5).unwrap().unwrap();
+        // The buffer is turned off (or the engine stops) while the clip is still being saved.
+        ring.clear();
+        assert!(snap.segments.iter().all(|p| p.exists()));
+        drop(snap);
+        ring.collect();
+        assert_eq!(segment_files(dir.path()), 0);
+    }
+
+    #[test]
+    fn a_failed_write_ends_the_segment_and_a_keyframe_starts_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ring = Ring::new(dir.path(), 60, Rational(1, 10)).unwrap();
+        fill(&mut ring, 0, 1);
+        ring.abandon_current();
+        assert!(!ring.is_writing());
+        // Without a keyframe nothing is written.
+        ring.write(VIDEO_STREAM, &video(10, false)).unwrap();
+        assert!(!ring.is_writing());
+        fill(&mut ring, 1, 2);
+        assert!(ring.is_writing());
+        let snap = ring.snapshot(60).unwrap().unwrap();
+        assert_eq!(snap.segments.len(), 3);
+        assert_eq!(read_segment(&snap.segments[0]).unwrap().len(), 20);
     }
 
     #[test]

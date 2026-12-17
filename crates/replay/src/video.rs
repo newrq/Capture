@@ -20,6 +20,9 @@ use crate::{CaptureChoice, CaptureMethod, ReplayError};
 /// How often the target is checked (active game changed, window closed or reopened).
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 const STATS_EVERY: Duration = Duration::from_secs(30);
+/// While graphics card capture is out for the moment (lock screen, UAC prompt), Windows
+/// capture runs and graphics card capture is tried again this often.
+const DUPLICATION_RETRY: Duration = Duration::from_secs(5);
 
 pub(crate) enum VideoCmd {
     Screenshot,
@@ -85,8 +88,12 @@ impl Opener {
     }
 
     /// Starts capturing `target`; an unplugged monitor falls back to the primary one.
-    /// The flag tells that DXGI was asked for but did not work, so WGC runs instead.
-    pub fn open(&self, gpu: &Arc<Gpu>, target: &Target) -> Result<(Session, bool), CaptureError> {
+    /// The second value tells whether DXGI was asked for but did not work, so WGC runs.
+    pub fn open(
+        &self,
+        gpu: &Arc<Gpu>,
+        target: &Target,
+    ) -> Result<(Session, Fallback), CaptureError> {
         match self.open_exactly(gpu, target) {
             Err(CaptureError::NoMonitor) => {
                 tracing::warn!(?target, "monitor not found, recording the primary one");
@@ -100,22 +107,38 @@ impl Opener {
         &self,
         gpu: &Arc<Gpu>,
         target: &Target,
-    ) -> Result<(Session, bool), CaptureError> {
-        let mut fell_back = false;
+    ) -> Result<(Session, Fallback), CaptureError> {
+        let mut fallback = Fallback::No;
         if self.method == CaptureMethod::Dxgi
             && let Target::Monitor(id) = self.captured(target)
         {
             match Session::start_duplication(Arc::clone(gpu), id.as_deref()) {
-                Ok(session) => return Ok((session, false)),
+                Ok(session) => return Ok((session, Fallback::No)),
                 Err(CaptureError::NoMonitor) => return Err(CaptureError::NoMonitor),
+                Err(err @ CaptureError::NotNow(_)) => {
+                    tracing::info!(error = %err, "graphics card capture is not possible yet, using Windows capture meanwhile");
+                    fallback = Fallback::ForNow;
+                }
                 Err(err) => {
                     tracing::warn!(error = %err, "graphics card capture is not available, using Windows capture");
-                    fell_back = true;
+                    fallback = Fallback::Always;
                 }
             }
         }
-        Session::start(Arc::clone(gpu), target).map(|session| (session, fell_back))
+        Session::start(Arc::clone(gpu), target).map(|session| (session, fallback))
     }
+}
+
+/// Whether the capture method asked for is the one that runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fallback {
+    No,
+    /// Graphics card capture does not work on this machine (another GPU drives the monitor,
+    /// a rotated monitor): Windows capture runs instead.
+    Always,
+    /// Graphics card capture does not work at the moment (the lock screen or a UAC prompt is
+    /// in front): Windows capture runs until it does. Seen at sign-in with autostart.
+    ForNow,
 }
 
 pub(crate) fn run(job: VideoJob) {
@@ -133,6 +156,9 @@ struct Capture {
     target: Option<Target>,
     /// The UI was told that DXGI does not work here; once per engine is enough.
     told_fallback: bool,
+    /// Windows capture stands in while graphics card capture is out for the moment; the
+    /// time to try it again.
+    retry_duplication: Option<Instant>,
     out: Sender<Msg>,
 }
 
@@ -149,11 +175,15 @@ impl Capture {
             return;
         }
         self.session = None;
+        self.retry_duplication = None;
         match self.opener.open(&self.gpu, &target) {
-            Ok((session, fell_back)) => {
-                if fell_back && !self.told_fallback {
-                    self.told_fallback = true;
-                    let _ = self.out.send(Msg::DuplicationUnavailable);
+            Ok((session, fallback)) => {
+                match fallback {
+                    Fallback::No => {}
+                    Fallback::Always => self.tell_fallback(),
+                    Fallback::ForNow => {
+                        self.retry_duplication = Some(Instant::now() + DUPLICATION_RETRY);
+                    }
                 }
                 self.session = Some(session);
                 self.target = Some(target);
@@ -165,12 +195,50 @@ impl Capture {
         }
     }
 
+    fn tell_fallback(&mut self) {
+        if !self.told_fallback {
+            self.told_fallback = true;
+            let _ = self.out.send(Msg::DuplicationUnavailable);
+        }
+    }
+
+    /// Moves from the stand-in Windows capture back to graphics card capture once it works.
+    fn try_duplication_again(&mut self) {
+        if self.retry_duplication.is_none_or(|at| Instant::now() < at) {
+            return;
+        }
+        let monitor = match self.target.as_ref().map(|t| self.opener.captured(t)) {
+            Some(Target::Monitor(id)) => id,
+            _ => {
+                self.retry_duplication = None;
+                return;
+            }
+        };
+        match Session::start_duplication(Arc::clone(&self.gpu), monitor.as_deref()) {
+            Ok(session) => {
+                tracing::info!("graphics card capture works now");
+                self.session = Some(session);
+                self.retry_duplication = None;
+            }
+            Err(CaptureError::NotNow(err)) => {
+                tracing::debug!(error = %err, "graphics card capture is still not possible");
+                self.retry_duplication = Some(Instant::now() + DUPLICATION_RETRY);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "graphics card capture is not available");
+                self.retry_duplication = None;
+                self.tell_fallback();
+            }
+        }
+    }
+
     fn closed(&self) -> bool {
         self.session.as_ref().is_none_or(Session::is_closed)
     }
 
     /// Follows the target: the game in front, a reopened window, a replugged monitor.
     fn check(&mut self, choice: &CaptureChoice) {
+        self.try_duplication_again();
         match choice {
             CaptureChoice::ActiveGame => {
                 if let Some(game) = active_game().map(Target::Window) {
@@ -207,6 +275,7 @@ fn run_inner(job: VideoJob) -> Result<(), ReplayError> {
         session: None,
         target: None,
         told_fallback: false,
+        retry_duplication: None,
         out: job.out.clone(),
     };
 
@@ -230,24 +299,21 @@ fn run_inner(job: VideoJob) -> Result<(), ReplayError> {
         }
     }
 
-    let (width, height) = match (&job.source, &cap.session) {
-        (CaptureChoice::Window { .. }, Some(session)) => session.size(),
-        _ => capture::monitors()
-            .first()
-            .map(|m| (m.width, m.height))
-            .or_else(|| cap.session.as_ref().map(Session::size))
-            .unwrap_or((1920, 1080)),
-    };
-    let mut encoder = VideoEncoder::new(
+    let (width, height) = cap.session.as_ref().map_or((1920, 1080), |session| {
+        encoder_size(&job.source, cap.target.as_ref(), session)
+    });
+    let fps = job.fps.max(1);
+    let mut encoder = VideoEncoder::open_best(
         Arc::clone(&gpu),
         &EncoderConfig {
             name: job.encoder.clone(),
             width,
             height,
-            fps: job.fps,
-            bitrate: job.bitrate,
+            fps,
+            bitrate: kuroclip_core::settings::scaled_bitrate(job.bitrate, width, height, fps),
         },
     )?;
+    let (width, height) = encoder.size();
     let _ = job.out.send(Msg::VideoReady {
         stream: StreamInfo {
             parameters: encoder.parameters(),
@@ -257,10 +323,11 @@ fn run_inner(job: VideoJob) -> Result<(), ReplayError> {
         },
         width,
         height,
+        encoder: encoder.name().to_owned(),
         gpu_frames: encoder.is_gpu(),
     });
 
-    let fps = i64::from(job.fps.max(1));
+    let fps = i64::from(fps);
     let mut last_pts = -1i64;
     let mut last_frame: Option<Frame> = None;
     let mut last_check = Instant::now();
@@ -294,10 +361,21 @@ fn run_inner(job: VideoJob) -> Result<(), ReplayError> {
         let started = Instant::now();
         encoder.encode(frame, pts)?;
         encoder.receive(&mut send);
-        stats.frame(started.elapsed(), &job.encoder);
+        stats.frame(started.elapsed(), encoder.name());
     }
     encoder.finish(&mut send)?;
     Ok(())
+}
+
+/// The picture size to encode: what is captured, and for "the game in front" the game's
+/// monitor, so a game on a second monitor is not squeezed into the first one's size.
+fn encoder_size(source: &CaptureChoice, target: Option<&Target>, session: &Session) -> (u32, u32) {
+    match (source, target) {
+        (CaptureChoice::ActiveGame, Some(Target::Window(hwnd))) => capture::window_monitor(*hwnd)
+            .and_then(|id| capture::monitor_size(Some(&id)))
+            .unwrap_or_else(|| session.size()),
+        _ => session.size(),
+    }
 }
 
 fn answer_screenshots(job: &VideoJob, frame: Option<&Frame>, gpu: &Gpu) {

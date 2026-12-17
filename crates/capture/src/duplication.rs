@@ -4,9 +4,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::{E_ACCESSDENIED, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
     D3D11_RESOURCE_MISC_GDI_COMPATIBLE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Texture2D,
@@ -16,24 +16,33 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_DESC, DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIOutput1,
-    IDXGIOutputDuplication, IDXGIResource, IDXGISurface1,
+    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_MODE_CHANGE_IN_PROGRESS, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE,
+    DXGI_ERROR_SESSION_DISCONNECTED, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_DESC,
+    DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+    IDXGISurface1,
 };
 use windows::Win32::Graphics::Gdi::{DeleteObject, HMONITOR};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HCURSOR, HICON,
     ICONINFO,
 };
-use windows_core::Interface;
+use windows_core::{HRESULT, Interface};
 
 use crate::session::{Frame, Latest, lock};
 use crate::targets::monitor_handle;
 use crate::{CaptureError, Gpu};
 
-/// How long one wait for a new picture lasts; also how fast a stop request is noticed.
-const WAIT_MS: u32 = 100;
+/// Pause between two looks for a new picture. `AcquireNextFrame` holds the device lock for as
+/// long as it waits, and the encoder shares the device: waiting inside it stalled every encoded
+/// frame by up to a desktop frame (20–40 ms in games, dropped frames in the video). So the
+/// duplication is only asked without waiting, and the thread sleeps between asks.
+const POLL: Duration = Duration::from_millis(2);
 /// Pause between attempts to get the picture back (mode change, UAC prompt, fullscreen switch).
 const REOPEN_EVERY: Duration = Duration::from_millis(250);
+/// A look for a new picture that takes this long blocked the encoder meanwhile: worth a log line.
+const SLOW_CALL: Duration = Duration::from_millis(100);
+/// At most one such line per this long.
+const SLOW_LOG_EVERY: Duration = Duration::from_secs(60);
 
 /// A running duplication of one monitor; frames come from its own thread.
 pub(crate) struct Duplication {
@@ -48,6 +57,8 @@ impl Duplication {
     /// Starts duplicating a monitor by device name; `None` is the primary one.
     /// Fails right away when this GPU cannot duplicate it (a laptop with two GPUs,
     /// a rotated monitor, a remote session), so the caller can use WGC instead.
+    /// [`CaptureError::NotNow`] means it may work in a moment (the lock screen or a UAC
+    /// prompt is in front).
     pub(crate) fn start(gpu: Arc<Gpu>, monitor: Option<&str>) -> Result<Self, CaptureError> {
         let monitor = monitor.map(str::to_owned);
         let latest = Arc::new(Latest::default());
@@ -119,22 +130,40 @@ fn run(gpu: &Gpu, monitor: Option<&str>, latest: &Latest, stop: &AtomicBool, rea
         }
     };
     let mut cursor = Cursor::default();
+    let mut slow = SlowCalls::default();
+    // Losses since the last picture. Only the first of a run gets an info line: a protected
+    // video or the lock screen can take the picture away many times a second, and logging each
+    // loss once filled a log file with gigabytes in a day.
+    let mut losses = 0u32;
     while !stop.load(Ordering::Relaxed) {
-        if let Err(err) = output.next(gpu, latest, &mut cursor) {
-            tracing::info!(error = %err, "duplication lost, opening it again");
-            // The lost duplication has to go before a new one is made: while it was alive,
-            // every new duplication of the output was lost at once, about a thousand times a
-            // second (a flickering cursor on screen) until the capture was restarted.
-            let useless = !output.has_picture;
-            drop(output);
-            if useless {
-                // Lost before it gave a single picture: whatever the cause, opening it again
-                // at once would only spin.
-                std::thread::sleep(REOPEN_EVERY);
+        match output.next(gpu, latest, &mut cursor, &mut slow) {
+            Ok(()) => {
+                if losses > 0 && output.has_picture {
+                    tracing::info!(losses, "duplication works again");
+                    losses = 0;
+                }
             }
-            match reopen(gpu, monitor, stop) {
-                Some(again) => output = again,
-                None => break,
+            Err(err) => {
+                losses = losses.saturating_add(1);
+                if losses == 1 {
+                    tracing::info!(error = %err, "duplication lost, opening it again");
+                } else {
+                    tracing::debug!(error = %err, losses, "duplication lost again");
+                }
+                // The lost duplication has to go before a new one is made: while it was alive,
+                // every new duplication of the output was lost at once, about a thousand times
+                // a second (a flickering cursor on screen) until the capture was restarted.
+                let useless = !output.has_picture;
+                drop(output);
+                if useless {
+                    // Lost before it gave a single picture: whatever the cause, opening it
+                    // again at once would only spin.
+                    std::thread::sleep(REOPEN_EVERY);
+                }
+                match reopen(gpu, monitor, stop) {
+                    Some(again) => output = again,
+                    None => break,
+                }
             }
         }
     }
@@ -155,6 +184,51 @@ fn reopen(gpu: &Gpu, monitor: Option<&str>, stop: &AtomicBool) -> Option<Output>
     None
 }
 
+/// Rate-limited warnings about duplication calls that held the device for long.
+#[derive(Default)]
+struct SlowCalls {
+    last_warned: Option<Instant>,
+}
+
+impl SlowCalls {
+    fn check(&mut self, took: Duration) {
+        if took < SLOW_CALL
+            || self
+                .last_warned
+                .is_some_and(|t| t.elapsed() < SLOW_LOG_EVERY)
+        {
+            return;
+        }
+        self.last_warned = Some(Instant::now());
+        tracing::warn!(
+            ms = took.as_millis() as u64,
+            "asking the duplication for a picture blocked the GPU device"
+        );
+    }
+}
+
+/// Failures of `DuplicateOutput` that pass by themselves: the secure desktop of a UAC prompt
+/// or the lock screen, a display mode change, another program holding the duplication for the
+/// moment, a disconnected remote session.
+fn is_transient(code: HRESULT) -> bool {
+    [
+        E_ACCESSDENIED,
+        DXGI_ERROR_ACCESS_LOST,
+        DXGI_ERROR_MODE_CHANGE_IN_PROGRESS,
+        DXGI_ERROR_NOT_CURRENTLY_AVAILABLE,
+        DXGI_ERROR_SESSION_DISCONNECTED,
+    ]
+    .contains(&code)
+}
+
+fn open_failed(err: windows_core::Error) -> CaptureError {
+    if is_transient(err.code()) {
+        CaptureError::NotNow(err)
+    } else {
+        CaptureError::Windows(err)
+    }
+}
+
 /// One duplicated output with the textures its pictures go into.
 struct Output {
     duplication: IDXGIOutputDuplication,
@@ -164,15 +238,20 @@ struct Output {
     height: u32,
     /// The desktop without the cursor: the picture to draw a moved cursor on again.
     clean: ID3D11Texture2D,
-    /// Whether `clean` holds a desktop picture yet; until then it is black.
+    /// `clean` is behind: the last pictures went out without a cursor, straight into `shown`,
+    /// which then holds the newer desktop.
+    clean_stale: bool,
+    /// Whether a desktop picture arrived yet; until then the textures are black.
     has_picture: bool,
     /// Where the picture with the cursor is put together, out of the encoder's sight.
     work: ID3D11Texture2D,
-    /// The published picture with the cursor, only ever changed by one whole copy of `work`,
-    /// so the encoder never sees it half-drawn (without the cursor). Recreated with every new
-    /// output, so a frame handed out before a mode change keeps its own size. Not
-    /// GDI-compatible: the encoder's video processor refuses such textures.
+    /// The published picture, only ever changed by one whole copy, so the encoder never sees
+    /// it half-drawn (without the cursor). Recreated with every new output, so a frame handed
+    /// out before a mode change keeps its own size. Not GDI-compatible: the encoder's video
+    /// processor refuses such textures.
     shown: ID3D11Texture2D,
+    /// Whether `shown` has the cursor drawn in.
+    cursor_drawn: bool,
 }
 
 impl Output {
@@ -191,7 +270,8 @@ impl Output {
             }
             let output: IDXGIOutput1 = output.cast()?;
             // SAFETY: the device belongs to the adapter that owns this output.
-            let duplication = unsafe { output.DuplicateOutput(&gpu.device) }?;
+            let duplication =
+                unsafe { output.DuplicateOutput(&gpu.device) }.map_err(open_failed)?;
             // SAFETY: plain getter on a valid duplication.
             let dupl_desc: DXGI_OUTDUPL_DESC = unsafe { duplication.GetDesc() };
             let rotated = dupl_desc.Rotation != DXGI_MODE_ROTATION_IDENTITY
@@ -208,33 +288,41 @@ impl Output {
                 width,
                 height,
                 clean: new_texture(gpu, width, height, false)?,
+                clean_stale: false,
                 has_picture: false,
                 work: new_texture(gpu, width, height, false)?,
                 shown: new_texture(gpu, width, height, false)?,
+                cursor_drawn: false,
             });
         }
         // The monitor is driven by another GPU than the one the encoder uses.
         Err(CaptureError::Unsupported)
     }
 
-    /// Waits for the next picture or cursor move and publishes it. An error means the
-    /// duplication is lost and has to be opened again.
+    /// Takes the next picture or cursor move, if there is one, and publishes it. An error
+    /// means the duplication is lost and has to be opened again.
     fn next(
         &mut self,
         gpu: &Gpu,
         latest: &Latest,
         cursor: &mut Cursor,
+        slow: &mut SlowCalls,
     ) -> Result<(), CaptureError> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
+        let started = Instant::now();
         // SAFETY: both out-pointers are valid locals.
         let acquired = unsafe {
             self.duplication
-                .AcquireNextFrame(WAIT_MS, &mut info, &mut resource)
+                .AcquireNextFrame(0, &mut info, &mut resource)
         };
+        slow.check(started.elapsed());
         match acquired {
             Ok(()) => {}
-            Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(()),
+            Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                std::thread::sleep(POLL);
+                return Ok(());
+            }
             Err(err) => return Err(err.into()),
         }
         let result = self.take(gpu, latest, cursor, &info, resource);
@@ -252,46 +340,138 @@ impl Output {
         info: &DXGI_OUTDUPL_FRAME_INFO,
         resource: Option<IDXGIResource>,
     ) -> Result<(), CaptureError> {
-        let picture_changed = info.LastPresentTime != 0;
-        let cursor_changed = info.LastMouseUpdateTime != 0;
-        if picture_changed && let Some(resource) = resource {
-            let desktop: ID3D11Texture2D = resource.cast()?;
-            // SAFETY: same size and format (the duplication's own mode); the context locks itself.
-            unsafe { gpu.context.CopyResource(&self.clean, &desktop) };
+        let desktop: Option<ID3D11Texture2D> = match resource {
+            Some(resource) if info.LastPresentTime != 0 => Some(resource.cast()?),
+            _ => None,
+        };
+        if desktop.is_some() {
             self.has_picture = true;
         }
-        let first = lock(&latest.frame).is_none();
-        if !should_publish(self.has_picture, picture_changed || cursor_changed, first) {
-            return Ok(());
-        }
-        // SAFETY: same size and format; the context locks itself.
-        unsafe { gpu.context.CopyResource(&self.work, &self.clean) };
-        cursor.draw(gpu, &self.work, (self.width, self.height), self.origin);
-        let mut frame = lock(&latest.frame);
-        // One copy is one command on the self-locking context: the encoder gets the old
-        // picture or the new one, never the desktop with the cursor not drawn yet.
-        // SAFETY: same size and format; the context locks itself.
-        unsafe { gpu.context.CopyResource(&self.shown, &self.work) };
-        let seq = frame.as_ref().map_or(1, |f| f.seq + 1);
-        *frame = Some(Frame {
-            texture: self.shown.clone(),
-            width: self.width,
-            height: self.height,
-            seq,
+        let spot = cursor.locate((self.width, self.height), self.origin);
+        let step = plan(Changes {
+            has_picture: self.has_picture,
+            picture: desktop.is_some(),
+            pointer: info.LastMouseUpdateTime != 0,
+            first: lock(&latest.frame).is_none(),
+            cursor_visible: spot.is_some(),
+            cursor_drawn: self.cursor_drawn,
         });
+        match step {
+            Step::Nothing => return Ok(()),
+            Step::Desktop => {
+                let mut frame = lock(&latest.frame);
+                // One copy, straight into the published texture: in a game the cursor is
+                // hidden, and this is all a picture costs.
+                // SAFETY: same size and format (the duplication's own mode); the context locks
+                // itself.
+                unsafe {
+                    match &desktop {
+                        Some(desktop) => {
+                            gpu.context.CopyResource(&self.shown, desktop);
+                            self.clean_stale = true;
+                        }
+                        // The cursor went away: `clean` is current, it was drawn on last time.
+                        None => gpu.context.CopyResource(&self.shown, &self.clean),
+                    }
+                }
+                self.cursor_drawn = false;
+                publish(&mut frame, &self.shown, self.width, self.height);
+            }
+            Step::WithCursor => {
+                // SAFETY: same size and format; the context locks itself.
+                unsafe {
+                    match &desktop {
+                        Some(desktop) => gpu.context.CopyResource(&self.clean, desktop),
+                        // `shown` holds the newest desktop, without a cursor.
+                        None if self.clean_stale => {
+                            gpu.context.CopyResource(&self.clean, &self.shown);
+                        }
+                        None => {}
+                    }
+                    gpu.context.CopyResource(&self.work, &self.clean);
+                }
+                self.clean_stale = false;
+                if let Some(spot) = &spot {
+                    cursor.draw(gpu, &self.work, spot);
+                }
+                let mut frame = lock(&latest.frame);
+                // One copy is one command on the self-locking context: the encoder gets the old
+                // picture or the new one, never the desktop with the cursor not drawn yet.
+                // SAFETY: same size and format; the context locks itself.
+                unsafe { gpu.context.CopyResource(&self.shown, &self.work) };
+                self.cursor_drawn = true;
+                publish(&mut frame, &self.shown, self.width, self.height);
+            }
+        }
         Ok(())
     }
 }
 
-/// Whether a new frame goes out. Nothing goes out before the first desktop picture: a
-/// (re)opened duplication may first report only the cursor, and publishing the still-black
-/// texture then recorded a black screen until something on the monitor changed.
-fn should_publish(has_picture: bool, changed: bool, first: bool) -> bool {
-    has_picture && (changed || first)
+fn publish(frame: &mut Option<Frame>, texture: &ID3D11Texture2D, width: u32, height: u32) {
+    let seq = frame.as_ref().map_or(1, |f| f.seq + 1);
+    *frame = Some(Frame {
+        texture: texture.clone(),
+        width,
+        height,
+        seq,
+    });
+}
+
+/// What one duplication frame brought.
+#[derive(Debug, Clone, Copy)]
+struct Changes {
+    /// A desktop picture arrived since the duplication was opened.
+    has_picture: bool,
+    /// This frame has a new desktop picture.
+    picture: bool,
+    /// The pointer moved or changed shape.
+    pointer: bool,
+    /// Nothing was published yet.
+    first: bool,
+    /// The cursor shows on this monitor now.
+    cursor_visible: bool,
+    /// The published picture has the cursor in it.
+    cursor_drawn: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Nothing,
+    /// The desktop alone goes out.
+    Desktop,
+    /// The desktop with the cursor drawn on it goes out.
+    WithCursor,
+}
+
+/// What to publish. Nothing goes out before the first desktop picture: a (re)opened
+/// duplication may first report only the cursor, and publishing the still-black texture then
+/// recorded a black screen until something on the monitor changed. A hidden pointer that moves
+/// (games recenter it all the time) changes nothing that shows, so it costs nothing either.
+fn plan(c: Changes) -> Step {
+    if !c.has_picture || !(c.picture || c.pointer || c.first) {
+        return Step::Nothing;
+    }
+    if c.cursor_visible {
+        Step::WithCursor
+    } else if c.picture || c.first || c.cursor_drawn {
+        Step::Desktop
+    } else {
+        Step::Nothing
+    }
 }
 
 /// Side of the square the cursor is drawn in; Windows cursors at their largest size fit.
 const PATCH: u32 = 256;
+
+/// Where the cursor shows on the monitor right now.
+struct Spot {
+    handle: HCURSOR,
+    /// Top-left corner of the cursor image on the monitor picture.
+    x: i32,
+    y: i32,
+    /// The part of the picture the cursor patch covers.
+    area: D3D11_BOX,
+}
 
 /// Draws the system cursor with GDI, as Windows itself would show it. GDI needs a
 /// GDI-compatible texture, so the area under the cursor goes through a small one.
@@ -303,7 +483,8 @@ struct Cursor {
 }
 
 impl Cursor {
-    fn draw(&mut self, gpu: &Gpu, texture: &ID3D11Texture2D, size: (u32, u32), origin: POINT) {
+    /// The cursor as it is now, or `None` when it is hidden or not on this monitor.
+    fn locate(&mut self, size: (u32, u32), origin: POINT) -> Option<Spot> {
         let mut info = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,
             ..Default::default()
@@ -313,14 +494,21 @@ impl Cursor {
             || info.flags.0 & CURSOR_SHOWING.0 == 0
             || info.hCursor.is_invalid()
         {
-            return;
+            return None;
         }
         let hotspot = self.hotspot(info.hCursor);
         let x = info.ptScreenPos.x - origin.x - hotspot.x;
         let y = info.ptScreenPos.y - origin.y - hotspot.y;
-        let Some(area) = patch_area(x, y, size) else {
-            return;
-        };
+        let area = patch_area(x, y, size)?;
+        Some(Spot {
+            handle: info.hCursor,
+            x,
+            y,
+            area,
+        })
+    }
+
+    fn draw(&mut self, gpu: &Gpu, texture: &ID3D11Texture2D, spot: &Spot) {
         if self.patch.is_none() {
             self.patch = new_texture(gpu, PATCH, PATCH, true)
                 .map_err(|err| tracing::warn!(error = %err, "cannot draw the cursor"))
@@ -330,6 +518,7 @@ impl Cursor {
         let Ok(surface) = patch.cast::<IDXGISurface1>() else {
             return;
         };
+        let area = spot.area;
         let back = D3D11_BOX {
             right: area.right - area.left,
             bottom: area.bottom - area.top,
@@ -345,9 +534,9 @@ impl Cursor {
         let Ok(dc) = (unsafe { surface.GetDC(false) }) else {
             return;
         };
-        let (dx, dy) = (x - area.left as i32, y - area.top as i32);
+        let (dx, dy) = (spot.x - area.left as i32, spot.y - area.top as i32);
         // SAFETY: a valid DC and cursor handle; size 0 uses the cursor's own size.
-        let _ = unsafe { DrawIconEx(dc, dx, dy, HICON(info.hCursor.0), 0, 0, 0, None, DI_NORMAL) };
+        let _ = unsafe { DrawIconEx(dc, dx, dy, HICON(spot.handle.0), 0, 0, 0, None, DI_NORMAL) };
         // SAFETY: matches the GetDC above; no dirty rectangle means the whole surface.
         let _ = unsafe { surface.ReleaseDC(None) };
         let from = D3D11_BOX {
@@ -478,6 +667,31 @@ mod tests {
         assert!(!session.is_closed());
     }
 
+    /// The encoder shares the device: while the duplication waits for a picture, the device
+    /// must stay free. Waiting inside `AcquireNextFrame` kept it locked, and encoding a frame
+    /// took 20–40 ms instead of a fraction of one.
+    #[test]
+    fn the_device_stays_free_while_waiting_for_a_picture() {
+        init_thread();
+        let gpu = Arc::new(Gpu::new().unwrap());
+        let session = match Session::start_duplication(Arc::clone(&gpu), None) {
+            Ok(session) => session,
+            Err(CaptureError::Unsupported) => return,
+            Err(err) => panic!("{err}"),
+        };
+        session.wait_frame(Duration::from_secs(3)).unwrap();
+        let mut total = Duration::ZERO;
+        for _ in 0..100 {
+            let started = Instant::now();
+            // SAFETY: a plain call on the device's own context.
+            unsafe { gpu.context.Flush() };
+            total += started.elapsed();
+            std::thread::sleep(Duration::from_millis(7));
+        }
+        let average = total / 100;
+        assert!(average < Duration::from_millis(2), "{average:?}");
+    }
+
     #[test]
     fn cursor_patch_stays_inside_the_frame() {
         let size = (1920, 1080);
@@ -496,14 +710,93 @@ mod tests {
         assert!(patch_area(1920, 0, size).is_none());
     }
 
+    fn changes() -> Changes {
+        Changes {
+            has_picture: true,
+            picture: false,
+            pointer: false,
+            first: false,
+            cursor_visible: false,
+            cursor_drawn: false,
+        }
+    }
+
     #[test]
     fn nothing_is_published_before_the_desktop_picture() {
         // A cursor-only first frame used to publish a black texture.
-        assert!(!should_publish(false, true, true));
-        assert!(!should_publish(false, false, true));
-        assert!(should_publish(true, false, true));
-        assert!(should_publish(true, true, false));
-        assert!(!should_publish(true, false, false));
+        let before = Changes {
+            has_picture: false,
+            first: true,
+            ..changes()
+        };
+        assert_eq!(
+            plan(Changes {
+                pointer: true,
+                cursor_visible: true,
+                ..before
+            }),
+            Step::Nothing
+        );
+        assert_eq!(plan(before), Step::Nothing);
+        assert_eq!(
+            plan(Changes {
+                first: true,
+                ..changes()
+            }),
+            Step::Desktop
+        );
+        assert_eq!(plan(changes()), Step::Nothing);
+    }
+
+    #[test]
+    fn a_hidden_pointer_moving_publishes_nothing() {
+        // Games hide the cursor and move it all the time.
+        let moved = Changes {
+            pointer: true,
+            ..changes()
+        };
+        assert_eq!(plan(moved), Step::Nothing);
+        // A new game picture goes out alone, without the cursor work.
+        assert_eq!(
+            plan(Changes {
+                picture: true,
+                ..moved
+            }),
+            Step::Desktop
+        );
+    }
+
+    #[test]
+    fn a_visible_cursor_is_drawn_and_removed_once() {
+        let visible = Changes {
+            pointer: true,
+            cursor_visible: true,
+            ..changes()
+        };
+        assert_eq!(plan(visible), Step::WithCursor);
+        // The cursor hides: the picture without it goes out once.
+        let hidden = Changes {
+            cursor_drawn: true,
+            ..changes()
+        };
+        assert_eq!(
+            plan(Changes {
+                pointer: true,
+                ..hidden
+            }),
+            Step::Desktop
+        );
+    }
+
+    #[test]
+    fn passing_failures_are_told_apart() {
+        assert!(is_transient(E_ACCESSDENIED));
+        assert!(is_transient(DXGI_ERROR_NOT_CURRENTLY_AVAILABLE));
+        assert!(!is_transient(windows::Win32::Foundation::E_FAIL));
+        assert!(matches!(
+            open_failed(windows_core::Error::from(E_ACCESSDENIED)),
+            CaptureError::NotNow(_)
+        ));
     }
 
     #[test]

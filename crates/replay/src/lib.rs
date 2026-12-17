@@ -41,6 +41,8 @@ pub enum ReplayError {
     Audio(#[from] audio::AudioError),
     #[error("the buffer has no video yet")]
     Empty,
+    #[error("the buffer folder takes no writes, so the buffer holds nothing recent")]
+    BufferStalled,
     #[error("the window to record is not open")]
     NoWindow,
 }
@@ -78,7 +80,8 @@ pub struct EngineConfig {
     /// FFmpeg video encoder name (from `media::probe_encoders`).
     pub encoder: String,
     pub fps: u32,
-    /// Video bits per second.
+    /// Video bits per second for 1080p at 60 fps; the video thread scales it to the real
+    /// picture size and frame rate (`kuroclip_core::settings::scaled_bitrate`).
     pub bitrate: u64,
     /// Whether the replay buffer keeps the last minutes; off, the engine runs only to record.
     pub buffer_enabled: bool,

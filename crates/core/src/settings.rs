@@ -202,7 +202,7 @@ impl Default for CaptureSettings {
 }
 
 impl Quality {
-    /// Approximate video bitrate at 1080p, in megabits per second.
+    /// Video bitrate at 1080p and 60 fps, in megabits per second (see [`scaled_bitrate`]).
     pub fn bitrate_mbps(self) -> u32 {
         match self {
             Self::Low => 6,
@@ -212,10 +212,24 @@ impl Quality {
     }
 }
 
+/// Bits per second for `base` (the rate for 1080p at 60 fps) at another picture size and
+/// frame rate. More pixels and frames need more bits, though fewer than in proportion
+/// (1440p gets about 1.6×, 4K about 3.2×, 144 fps about 1.7×); smaller pictures and lower
+/// frame rates keep the 1080p rate.
+pub fn scaled_bitrate(base: u64, width: u32, height: u32, fps: u32) -> u64 {
+    let pixels = f64::from(width.max(1)) * f64::from(height.max(1)) / (1920.0 * 1080.0);
+    let frames = f64::from(fps.max(1)) / 60.0;
+    let scale = (pixels.powf(0.85) * frames.powf(0.6)).clamp(1.0, 6.0);
+    (base as f64 * scale).round() as u64
+}
+
 impl CaptureSettings {
-    /// Rough disk size of the replay buffer, in megabytes.
-    pub fn buffer_size_mb(&self) -> u32 {
-        self.buffer_seconds * self.quality.bitrate_mbps() / 8
+    /// Rough disk size of the replay buffer for a `width`×`height` picture, in megabytes.
+    pub fn buffer_size_mb(&self, width: u32, height: u32) -> u32 {
+        let base = u64::from(self.quality.bitrate_mbps()) * 1_000_000;
+        let bits = scaled_bitrate(base, width, height, u32::from(self.fps));
+        let megabytes = u64::from(self.buffer_seconds) * bits / 8 / 1_000_000;
+        u32::try_from(megabytes).unwrap_or(u32::MAX)
     }
 }
 
@@ -575,9 +589,25 @@ mod tests {
     #[test]
     fn buffer_size_follows_quality() {
         let mut capture = CaptureSettings::default();
-        assert_eq!(capture.buffer_size_mb(), 300);
+        assert_eq!(capture.buffer_size_mb(1920, 1080), 300);
         capture.quality = Quality::Medium;
-        assert_eq!(capture.buffer_size_mb(), 150);
+        assert_eq!(capture.buffer_size_mb(1920, 1080), 150);
+        // A 4K monitor needs more bits for the same quality.
+        assert!(capture.buffer_size_mb(3840, 2160) > 450);
+    }
+
+    #[test]
+    fn bitrate_grows_with_pixels_and_frames_only() {
+        let base = 20_000_000;
+        assert_eq!(scaled_bitrate(base, 1920, 1080, 60), base);
+        // Smaller pictures and fewer frames keep the 1080p rate.
+        assert_eq!(scaled_bitrate(base, 1280, 720, 30), base);
+        let qhd = scaled_bitrate(base, 2560, 1440, 60);
+        let uhd = scaled_bitrate(base, 3840, 2160, 60);
+        assert!(qhd > base * 3 / 2 && qhd < base * 2, "{qhd}");
+        assert!(uhd > base * 3 && uhd < base * 4, "{uhd}");
+        assert!(scaled_bitrate(base, 1920, 1080, 144) > base * 3 / 2);
+        assert!(scaled_bitrate(base, 7680, 4320, 240) <= base * 6);
     }
 
     #[test]

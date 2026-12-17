@@ -1,5 +1,6 @@
 //! SQLite index of the library: everything the files themselves do not store.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -71,7 +72,8 @@ impl Db {
             .pragma_query_value(None, "user_version", |row| row.get(0))?)
     }
 
-    /// All items that are not in the recycle bin.
+    /// All items that are not in the recycle bin. Tags come in one query, not one per item:
+    /// a large library is read on every rescan.
     pub fn items(&self) -> Result<Vec<Item>, LibraryError> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {ITEM_COLUMNS} FROM items WHERE trashed = 0 ORDER BY id"
@@ -79,8 +81,16 @@ impl Db {
         let mut items = stmt
             .query_map([], read_item)?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut tags: HashMap<ItemId, Vec<String>> = HashMap::new();
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT item_id, tag FROM tags ORDER BY rowid")?;
+        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
+            let (id, tag) = row?;
+            tags.entry(id).or_default().push(tag);
+        }
         for item in &mut items {
-            item.tags = self.tags(item.id)?;
+            item.tags = tags.remove(&item.id).unwrap_or_default();
         }
         Ok(items)
     }

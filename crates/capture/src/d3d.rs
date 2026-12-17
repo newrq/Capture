@@ -26,6 +26,15 @@ pub struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     pub(crate) winrt: IDirect3DDevice,
+    /// PCI vendor id of the adapter (0x10DE NVIDIA, 0x1002 AMD, 0x8086 Intel); 0 if unknown.
+    vendor: u32,
+}
+
+/// PCI vendor ids of the GPU makers whose encoders FFmpeg drives.
+pub mod vendor {
+    pub const NVIDIA: u32 = 0x10DE;
+    pub const AMD: u32 = 0x1002;
+    pub const INTEL: u32 = 0x8086;
 }
 
 // SAFETY: ID3D11Device is free-threaded, and the immediate context is guarded by D3D11's own lock
@@ -71,11 +80,21 @@ impl Gpu {
         let dxgi: IDXGIDevice = device.cast()?;
         // SAFETY: `dxgi` is a valid DXGI device of the device created above.
         let winrt = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }?.cast()?;
+        // SAFETY: plain getters on a valid device and its adapter.
+        let vendor = unsafe { dxgi.GetAdapter().and_then(|adapter| adapter.GetDesc()) }
+            .map(|desc| desc.VendorId)
+            .unwrap_or(0);
         Ok(Self {
             device,
             context,
             winrt,
+            vendor,
         })
+    }
+
+    /// PCI vendor id of the adapter (see [`vendor`]); 0 if Windows did not say.
+    pub fn vendor(&self) -> u32 {
+        self.vendor
     }
 }
 

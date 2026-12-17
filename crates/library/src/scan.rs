@@ -16,6 +16,39 @@ pub struct ScanRoots {
     pub exclude: Vec<PathBuf>,
 }
 
+/// Extensions of the app's own working files: buffer segments, clips and recordings still
+/// being written, pictures being saved. Their changes never change the library.
+const WORKING_FILES: [&str; 4] = ["bin", "part", "rec", "tmp"];
+
+impl ScanRoots {
+    /// The excluded folders as path keys, without any that is a library folder or holds
+    /// one: a Discord or buffer folder set to the clips folder (or above it) hid the whole
+    /// library.
+    fn exclusions(&self) -> Vec<String> {
+        let roots = [path_key(&self.clips), path_key(&self.screenshots)];
+        self.exclude
+            .iter()
+            .map(|p| path_key(p))
+            .filter(|ex| {
+                !roots
+                    .iter()
+                    .any(|root| is_under_any(root, std::slice::from_ref(ex)))
+            })
+            .collect()
+    }
+
+    /// Whether a change at `path` can matter to the library. A running replay buffer writes
+    /// a new segment every second, and each change used to rescan the whole library.
+    pub(crate) fn concerns(&self, path: &Path) -> bool {
+        let working = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| WORKING_FILES.iter().any(|w| ext.eq_ignore_ascii_case(w)));
+        let key = path_key(path);
+        !working && !is_under_any(&key, &self.exclusions()) && !in_hidden_folder(&key, self)
+    }
+}
+
 /// Files on disk plus the roots that could not be read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
@@ -55,7 +88,7 @@ pub struct FileEntry {
 
 /// Lists media files in both roots and their subfolders, each file once.
 pub fn list_files(roots: &ScanRoots) -> Listing {
-    let exclude: Vec<String> = roots.exclude.iter().map(|p| path_key(p)).collect();
+    let exclude = roots.exclusions();
     let mut seen = HashSet::new();
     let mut listing = Listing::default();
     for root in [&roots.clips, &roots.screenshots] {
@@ -115,8 +148,7 @@ pub(crate) fn in_roots(path: &Path, roots: &ScanRoots) -> bool {
         &key,
         &[path_key(&roots.clips), path_key(&roots.screenshots)],
     );
-    let excluded: Vec<String> = roots.exclude.iter().map(|p| path_key(p)).collect();
-    inside && !is_under_any(&key, &excluded) && !in_hidden_folder(&key, roots)
+    inside && !is_under_any(&key, &roots.exclusions()) && !in_hidden_folder(&key, roots)
 }
 
 /// Folders named like `.buffer` are app or system data (an old replay buffer, caches),
@@ -137,11 +169,15 @@ fn in_hidden_folder(key: &str, roots: &ScanRoots) -> bool {
     })
 }
 
+/// Whether the path key `key` is one of `dirs` or inside one. A folder may end in a slash:
+/// the root of a drive does ("d:/").
 fn is_under_any(key: &str, dirs: &[String]) -> bool {
+    let key = key.trim_end_matches('/');
     dirs.iter().any(|dir| {
+        let dir = dir.trim_end_matches('/');
         key == dir
             || key
-                .strip_prefix(dir.as_str())
+                .strip_prefix(dir)
                 .is_some_and(|rest| rest.starts_with('/'))
     })
 }
@@ -348,6 +384,45 @@ mod tests {
         let r = roots(clips, &clips.join("Screenshots"), &[]);
         assert!(!in_roots(&clips.join(".buffer/seg.mp4"), &r));
         assert!(in_roots(&clips.join("sub/clip.mp4"), &r));
+    }
+
+    #[test]
+    fn a_library_folder_is_never_excluded() {
+        // The Discord folder set to the clips folder, the buffer folder above it.
+        let dir = tempfile::tempdir().unwrap();
+        let clips = dir.path().join("clips");
+        touch(&clips.join("a.mp4"), 3);
+        let r = roots(&clips, &clips.join("Screenshots"), &[&clips, dir.path()]);
+        assert_eq!(names(&list_files(&r)), ["a.mp4"]);
+        assert!(in_roots(&clips.join("a.mp4"), &r));
+        // A folder inside the clips folder still is excluded.
+        let r = roots(
+            &clips,
+            &clips.join("Screenshots"),
+            &[&clips.join("Discord")],
+        );
+        assert!(!in_roots(&clips.join("Discord").join("x.mp4"), &r));
+    }
+
+    #[test]
+    fn a_drive_root_works_as_the_clips_folder() {
+        let r = roots(Path::new("D:\\"), Path::new("D:\\Screenshots"), &[]);
+        assert!(in_roots(Path::new("D:\\a.mp4"), &r));
+        assert!(in_roots(Path::new("D:\\sub\\b.mp4"), &r));
+        assert!(!in_roots(Path::new("E:\\a.mp4"), &r));
+    }
+
+    #[test]
+    fn working_files_do_not_concern_the_library() {
+        let clips = Path::new("C:/c");
+        let r = roots(clips, &clips.join("Screenshots"), &[&clips.join("Discord")]);
+        assert!(!r.concerns(&clips.join(".buffer").join("seg-00000001.bin")));
+        assert!(!r.concerns(&clips.join("Clip 1.mp4.part")));
+        assert!(!r.concerns(&clips.join("Rec 1.mp4.rec")));
+        assert!(!r.concerns(&clips.join("Screenshots").join("s.png.tmp")));
+        assert!(!r.concerns(&clips.join("Discord").join("x.mp4")));
+        assert!(r.concerns(&clips.join("Clip 1.mp4")));
+        assert!(r.concerns(&clips.join("new folder")));
     }
 
     #[test]

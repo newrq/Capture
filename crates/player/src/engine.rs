@@ -28,6 +28,8 @@ const AUDIO_AHEAD: i64 = RATE / 2;
 const DEVICE_LEAD: i64 = RATE / 10;
 /// Audio this far behind the clock is skipped forward.
 const RESYNC: i64 = RATE / 8;
+/// How often a missing sound output is looked for again.
+const REOPEN_SPEAKERS: Duration = Duration::from_secs(1);
 
 pub(crate) fn run(path: &Path, options: Options, inbox: &Receiver<Cmd>, shared: &Shared) {
     match Engine::open(path, options) {
@@ -68,6 +70,8 @@ struct Engine {
     target: Option<f64>,
     autoplay: bool,
     speaker: Option<AudioPlayer>,
+    /// When the sound output was last lost or failed to open; `None` while it works.
+    speaker_tried: Option<Instant>,
     /// Source position (samples) of the next sound sent to the speakers.
     out_pos: i64,
     tempo: Tempo,
@@ -133,6 +137,7 @@ impl Engine {
                 .map_err(|err| tracing::warn!(error = %err, "no sound output"))
                 .ok()
         };
+        let speaker_tried = speaker.is_none().then(Instant::now);
         Ok(Self {
             info: Info {
                 duration,
@@ -156,6 +161,7 @@ impl Engine {
             autoplay: options.autoplay,
             options,
             speaker,
+            speaker_tried,
             out_pos: 0,
             tempo: Tempo::new(),
             mixed: Vec::new(),
@@ -450,12 +456,15 @@ impl Engine {
     }
 
     fn feed_speakers(&mut self, now: Instant) {
-        let Some(speaker) = self.speaker.as_mut() else {
-            return;
-        };
         if !self.clock.running() || self.target.is_some() {
             return;
         }
+        if self.speaker.is_none() {
+            self.reopen_speakers(now);
+        }
+        let Some(speaker) = self.speaker.as_mut() else {
+            return;
+        };
         let speed = self.clock.speed();
         let expected = (self.clock.position(now) * RATE as f64) as i64;
         let lead = self.out_pos - expected;
@@ -463,8 +472,12 @@ impl Engine {
             self.resync_audio(now);
             return;
         }
+        let queued = match speaker.queued() {
+            Ok(queued) => i64::from(queued),
+            Err(err) => return self.lose_speakers(&err),
+        };
         let max_lead = (DEVICE_LEAD as f64 * speed) as i64;
-        if lead >= max_lead || speaker.queued().unwrap_or(0) as i64 >= DEVICE_LEAD * 2 {
+        if lead >= max_lead || queued >= DEVICE_LEAD * 2 {
             return;
         }
         let want = ((max_lead - lead).max(0) as usize).min(4096);
@@ -477,7 +490,37 @@ impl Engine {
         if let Some(speaker) = self.speaker.as_mut()
             && let Err(err) = speaker.write(&self.stretched)
         {
-            tracing::debug!(error = %err, "sound output failed");
+            self.lose_speakers(&err);
+        }
+    }
+
+    /// The sound output stopped working: headphones unplugged, Bluetooth gone, another
+    /// default device. It is opened again (the new default) on the next sound to play.
+    fn lose_speakers(&mut self, err: &audio::AudioError) {
+        tracing::info!(error = %err, "the sound output is gone, opening the default one again");
+        self.speaker = None;
+        self.speaker_tried = Some(Instant::now());
+    }
+
+    /// Opens the default sound output, at most once a second while it fails.
+    fn reopen_speakers(&mut self, now: Instant) {
+        if self.audio.is_empty()
+            || self
+                .speaker_tried
+                .is_some_and(|t| t.elapsed() < REOPEN_SPEAKERS)
+        {
+            return;
+        }
+        match AudioPlayer::open(None) {
+            Ok(speaker) => {
+                self.speaker = Some(speaker);
+                self.speaker_tried = None;
+                self.resync_audio(now);
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "no sound output yet");
+                self.speaker_tried = Some(Instant::now());
+            }
         }
     }
 

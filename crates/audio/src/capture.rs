@@ -1,10 +1,11 @@
 //! WASAPI capture of an output device (loopback, "what you hear") or a microphone.
 
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient,
-    IAudioClient, IAudioRenderClient, IMMDevice, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
-    WAVEFORMATEXTENSIBLE_0, eCapture, eConsole, eRender,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IAudioRenderClient,
+    IMMDevice, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eCapture, eConsole,
+    eRender,
 };
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -96,10 +97,15 @@ pub(crate) fn client(device: &IMMDevice, flags: u32) -> Result<IAudioClient, Aud
 
 /// A running capture stream. Poll [`AudioCapture::read`] every ~10 ms.
 pub struct AudioCapture {
-    _com: Com,
     client: IAudioClient,
     capture: IAudioCaptureClient,
     source: Source,
+    /// Where the next packet would start, from the last one: stands in for a time stamp the
+    /// driver could not give.
+    next_qpc: Option<i64>,
+    /// Last on purpose: fields drop in order, and the COM objects above must be released
+    /// before COM is shut down on this thread.
+    _com: Com,
 }
 
 impl AudioCapture {
@@ -124,10 +130,11 @@ impl AudioCapture {
             "audio capture started"
         );
         Ok(Self {
-            _com: com,
             client,
             capture,
             source,
+            next_qpc: None,
+            _com: com,
         })
     }
 
@@ -150,6 +157,9 @@ impl AudioCapture {
                     .GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))
             }?;
             let len = frames as usize * CHANNELS;
+            let stamped = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 && qpc != 0;
+            let qpc = packet_time(stamped.then_some(qpc as i64), self.next_qpc);
+            self.next_qpc = Some(qpc + i64::from(frames) * 10_000_000 / i64::from(SAMPLE_RATE));
             let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
             if silent {
                 let zeros = [0.0f32; 1024];
@@ -157,14 +167,14 @@ impl AudioCapture {
                 let mut offset = 0i64;
                 while left > 0 {
                     let n = left.min(zeros.len());
-                    sink(&zeros[..n], qpc as i64 + offset);
+                    sink(&zeros[..n], qpc + offset);
                     offset += (n / CHANNELS) as i64 * 10_000_000 / i64::from(SAMPLE_RATE);
                     left -= n;
                 }
             } else {
                 // SAFETY: WASAPI gives `frames` frames in the float stereo format we asked for.
                 let samples = unsafe { std::slice::from_raw_parts(data as *const f32, len) };
-                sink(samples, qpc as i64);
+                sink(samples, qpc);
             }
             // SAFETY: releases exactly what GetBuffer returned.
             unsafe { self.capture.ReleaseBuffer(frames) }?;
@@ -183,12 +193,20 @@ impl Drop for AudioCapture {
     }
 }
 
+/// A packet's time: its own time stamp when the driver gave one, otherwise right after the
+/// previous packet, otherwise now. A packet without a time stamp (some virtual and Bluetooth
+/// drivers flag `TIMESTAMP_ERROR` and leave 0) used to land hours in the past and be dropped.
+fn packet_time(stamp: Option<i64>, next: Option<i64>) -> i64 {
+    stamp.or(next).unwrap_or_else(now_100ns)
+}
+
 /// Plays 48 kHz float stereo on an output device (the "listen to yourself" check).
 pub struct AudioPlayer {
-    _com: Com,
     client: IAudioClient,
     render: IAudioRenderClient,
     size: u32,
+    /// Last on purpose: the COM objects above go before COM is shut down on this thread.
+    _com: Com,
 }
 
 impl AudioPlayer {
@@ -203,10 +221,10 @@ impl AudioPlayer {
         // SAFETY: the client is initialized.
         unsafe { client.Start() }?;
         Ok(Self {
-            _com: com,
             client,
             render,
             size,
+            _com: com,
         })
     }
 
@@ -265,6 +283,15 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         let b = now_100ns();
         assert!(b - a >= 150_000, "{a} {b}");
+    }
+
+    #[test]
+    fn packets_without_a_time_stamp_follow_the_previous_one() {
+        assert_eq!(packet_time(Some(500), Some(400)), 500);
+        assert_eq!(packet_time(None, Some(400)), 400);
+        let before = now_100ns();
+        let now = packet_time(None, None);
+        assert!(now >= before && now - before < 10_000_000);
     }
 
     #[test]

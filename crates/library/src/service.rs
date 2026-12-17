@@ -409,9 +409,17 @@ impl Worker {
         self.watcher = None;
         self.watched.clear();
         let tx = self.tx.clone();
+        let scope = self.config.roots.clone();
         let mut debouncer =
             match new_debouncer(DEBOUNCE, None, move |result: DebounceEventResult| {
-                if result.is_ok() {
+                let matters = match result {
+                    Ok(events) => events
+                        .iter()
+                        .any(|event| event.paths.iter().any(|path| scope.concerns(path))),
+                    // Windows dropped changes (too many at once): look at the folders again.
+                    Err(_) => true,
+                };
+                if matters {
                     let _ = tx.send(Msg::FilesChanged);
                 }
             }) {

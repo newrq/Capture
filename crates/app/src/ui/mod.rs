@@ -489,6 +489,8 @@ pub enum Message {
     RecorderReady(recorder::Bridge),
     Engine(replay::EngineEvent),
     EngineStopped,
+    /// A tick while a failed engine waits to be started again.
+    EngineRetry,
     HotkeyPressed(i32),
     HotkeysRegistered(Vec<(i32, bool)>),
     ScreenshotDone(Result<PathBuf, String>),
@@ -1381,7 +1383,9 @@ impl App {
 
             Message::RecorderReady(bridge) => self.recorder.connect(bridge),
             Message::EngineStopped => self.recorder.stopped(),
-            Message::Engine(event) => self.engine_event(event, now),
+            // Nothing to do here: `sync_capture` after this message starts the engine.
+            Message::EngineRetry => {}
+            Message::Engine(event) => return self.engine_event(event, now),
             Message::HotkeyPressed(id) => match recorder::hotkey_of(id) {
                 Some(Hotkey::SaveClip) => self.save_clip(now),
                 Some(Hotkey::Screenshot) => return self.screenshot(),
@@ -1669,6 +1673,9 @@ impl App {
         if self.mic_test.is_some() {
             subs.push(time::every(Duration::from_millis(50)).map(|_| Message::MicLevels));
         }
+        if self.recorder.retry_pending() {
+            subs.push(time::every(Duration::from_secs(1)).map(|_| Message::EngineRetry));
+        }
         if self.toast_on || self.recording.is_some() || self.overlay.toast.is_some() {
             // Also moves the recording timer on the record button.
             subs.push(time::every(Duration::from_millis(250)).map(Message::Tick));
@@ -1800,7 +1807,7 @@ impl App {
         )
     }
 
-    fn engine_event(&mut self, event: replay::EngineEvent, now: Instant) {
+    fn engine_event(&mut self, event: replay::EngineEvent, now: Instant) -> Task<Message> {
         use replay::{EngineEvent, FailureKind};
         match event {
             EngineEvent::Started {
@@ -1861,12 +1868,18 @@ impl App {
             }
             EngineEvent::Failed(failure) => {
                 tracing::warn!(kind = ?failure.kind, detail = %failure.detail, "engine problem");
+                // A dead video thread means a dead buffer: a new engine starts after a pause.
+                let restart = if failure.kind == FailureKind::Video {
+                    self.recorder.video_failed()
+                } else {
+                    Task::none()
+                };
                 if self.recording.is_some()
                     && matches!(failure.kind, FailureKind::Video | FailureKind::Recording)
                 {
                     // The recording ends with it: one message when the engine reports that.
                     self.recording_broke = true;
-                    return;
+                    return restart;
                 }
                 let text = match failure.kind {
                     FailureKind::Video => strings::capture_failed(),
@@ -1878,8 +1891,10 @@ impl App {
                     FailureKind::Recording => strings::recording_failed(),
                 };
                 self.show_toast(text.to_owned(), None, now);
+                return restart;
             }
         }
+        Task::none()
     }
 
     /// The record button and its hotkey: start or stop a regular recording.

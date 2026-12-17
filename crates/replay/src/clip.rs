@@ -35,24 +35,50 @@ pub(crate) fn muxer(container: Container) -> &'static str {
 }
 
 /// Writes the packets of `snapshot` to `out`. The file appears under its name only when done.
+/// Segments are read one at a time: a long buffer is gigabytes, too much to hold in memory.
 pub fn save_clip(
     streams: &[StreamInfo],
     snapshot: &Snapshot,
     out: &Path,
     container: Container,
 ) -> Result<(), ReplayError> {
-    let mut records = Vec::new();
-    for path in &snapshot.segments {
-        records.extend(read_segment(path)?);
-    }
+    let mut segments = snapshot.segments.iter();
+    // Every segment starts with a keyframe; one that does not (cut short) is skipped.
+    let (cut, first) = loop {
+        let Some(path) = segments.next() else {
+            return Err(ReplayError::Empty);
+        };
+        let records = read_segment(path)?;
+        if let Some(cut) = Cut::find(streams, &records) {
+            break (cut, records);
+        }
+    };
     let lead = match &snapshot.lead {
         Some(path) => read_segment(path)?,
         None => Vec::new(),
     };
-    let packets = clip_records(streams, lead, records)?;
 
     let tmp = part_path(out);
-    let result = mux(streams, &packets, &tmp, container);
+    let result = (|| {
+        let mut muxer = ClipMuxer::create(streams, &tmp, container)?;
+        // Audio of the segment before the clip, when it belongs after the first frame.
+        let head = lead
+            .into_iter()
+            .filter(|r| r.stream != VIDEO_STREAM)
+            .chain(first);
+        for record in head.filter_map(|r| cut.keep(streams, r)) {
+            muxer.write(&record)?;
+        }
+        for path in segments {
+            for record in read_segment(path)?
+                .into_iter()
+                .filter_map(|r| cut.keep(streams, r))
+            {
+                muxer.write(&record)?;
+            }
+        }
+        muxer.finish()
+    })();
     match result {
         Ok(()) => {
             std::fs::rename(&tmp, out)?;
@@ -65,98 +91,120 @@ pub fn save_clip(
     }
 }
 
-fn part_path(out: &Path) -> PathBuf {
+/// `<name>.part` next to `out`: where a file is written until it is complete.
+pub(crate) fn part_path(out: &Path) -> PathBuf {
     let mut name = out.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     out.with_file_name(name)
 }
 
-/// The packets of a clip in order, with timestamps moved so the first video frame is at 0.
-/// Audio from `lead` (the segment before) is used when it belongs after that frame.
-fn clip_records(
-    streams: &[StreamInfo],
-    lead: Vec<Record>,
-    records: Vec<Record>,
-) -> Result<Vec<Record>, ReplayError> {
-    let first_video = records
-        .iter()
-        .find(|r| r.stream == VIDEO_STREAM && r.key)
-        .ok_or(ReplayError::Empty)?;
-    let start = time(streams, first_video.stream, first_video.pts);
-    let offsets: Vec<i64> = streams
-        .iter()
-        .map(|s| (start / f64::from(s.time_base)).round() as i64)
-        .collect();
-
-    let mut out: Vec<Record> = lead
-        .into_iter()
-        .filter(|r| r.stream != VIDEO_STREAM)
-        .chain(records)
-        .filter(|r| usize::from(r.stream) < streams.len())
-        .filter(|r| r.stream == VIDEO_STREAM || time(streams, r.stream, r.pts) >= start - 1e-6)
-        .collect();
-    // Video before the first keyframe cannot be decoded.
-    out.retain(|r| r.stream != VIDEO_STREAM || r.pts >= first_video_pts(&offsets));
-    for r in &mut out {
-        let offset = offsets[usize::from(r.stream)];
-        r.pts -= offset;
-        r.dts -= offset;
-    }
-    Ok(out)
+/// Where a clip starts: its first video keyframe, which becomes time 0 in every stream.
+struct Cut {
+    /// Time of that keyframe, seconds.
+    start: f64,
+    /// Per stream, the timestamp that becomes 0.
+    offsets: Vec<i64>,
 }
 
-fn first_video_pts(offsets: &[i64]) -> i64 {
-    offsets.first().copied().unwrap_or(0)
+impl Cut {
+    /// The cut at the first video keyframe of `records`, or `None` when they have none.
+    fn find(streams: &[StreamInfo], records: &[Record]) -> Option<Self> {
+        let key = records.iter().find(|r| r.stream == VIDEO_STREAM && r.key)?;
+        let start = time(streams, key.stream, key.pts);
+        let offsets = streams
+            .iter()
+            .map(|s| (start / f64::from(s.time_base)).round() as i64)
+            .collect();
+        Some(Self { start, offsets })
+    }
+
+    /// `record` moved to the clip's time, or `None` when it comes before the clip: video
+    /// before the first keyframe cannot be decoded, sound before it is not part of the clip.
+    fn keep(&self, streams: &[StreamInfo], mut record: Record) -> Option<Record> {
+        let offset = *self.offsets.get(usize::from(record.stream))?;
+        let before = if record.stream == VIDEO_STREAM {
+            record.pts < offset
+        } else {
+            time(streams, record.stream, record.pts) < self.start - 1e-6
+        };
+        if before {
+            return None;
+        }
+        record.pts -= offset;
+        record.dts -= offset;
+        Some(record)
+    }
 }
 
 fn time(streams: &[StreamInfo], stream: u8, pts: i64) -> f64 {
     pts as f64 * f64::from(streams[usize::from(stream)].time_base)
 }
 
-fn mux(
-    streams: &[StreamInfo],
-    packets: &[Record],
-    path: &Path,
-    container: Container,
-) -> Result<(), ReplayError> {
-    media::init()?;
-    let mut output = format::output_as(path, muxer(container))?;
-    for info in streams {
-        let mut stream = output.add_stream(info.parameters.id())?;
-        stream.set_parameters(info.parameters.clone());
-        stream.set_time_base(info.time_base);
-        let mut meta = Dictionary::new();
-        meta.set("title", info.title);
-        meta.set("handler_name", info.title);
-        stream.set_metadata(meta);
-        // SAFETY: plain fields of a stream that belongs to `output`, set before the header.
-        unsafe {
-            let raw = stream.as_mut_ptr();
-            (*(*raw).codecpar).codec_tag = 0;
-            (*raw).disposition = if info.default {
-                ffi::AV_DISPOSITION_DEFAULT
-            } else {
-                0
-            };
+/// The clip file being written, packet by packet.
+struct ClipMuxer {
+    output: format::context::Output,
+    /// Time bases of our streams and of the file's (the muxer may pick its own).
+    bases: Vec<(Rational, Rational)>,
+}
+
+impl ClipMuxer {
+    fn create(
+        streams: &[StreamInfo],
+        path: &Path,
+        container: Container,
+    ) -> Result<Self, ReplayError> {
+        media::init()?;
+        let mut output = format::output_as(path, muxer(container))?;
+        for info in streams {
+            let mut stream = output.add_stream(info.parameters.id())?;
+            stream.set_parameters(info.parameters.clone());
+            stream.set_time_base(info.time_base);
+            let mut meta = Dictionary::new();
+            meta.set("title", info.title);
+            meta.set("handler_name", info.title);
+            stream.set_metadata(meta);
+            // SAFETY: plain fields of a stream that belongs to `output`, set before the header.
+            unsafe {
+                let raw = stream.as_mut_ptr();
+                (*(*raw).codecpar).codec_tag = 0;
+                (*raw).disposition = if info.default {
+                    ffi::AV_DISPOSITION_DEFAULT
+                } else {
+                    0
+                };
+            }
         }
+        let mut options = Dictionary::new();
+        if container == Container::Mp4 {
+            // The index goes to the front, so the clip starts playing before it is fully loaded.
+            options.set("movflags", "+faststart");
+        }
+        output.write_header_with(options)?;
+        let bases = streams
+            .iter()
+            .zip(output.streams())
+            .map(|(info, stream)| (info.time_base, stream.time_base()))
+            .collect();
+        Ok(Self { output, bases })
     }
-    let mut options = Dictionary::new();
-    if container == Container::Mp4 {
-        // The index goes to the front, so the clip starts playing before it is fully loaded.
-        options.set("movflags", "+faststart");
-    }
-    output.write_header_with(options)?;
-    let out_bases: Vec<Rational> = output.streams().map(|s| s.time_base()).collect();
-    for record in packets {
+
+    fn write(&mut self, record: &Record) -> Result<(), ReplayError> {
         let index = usize::from(record.stream);
+        let Some(&(from, to)) = self.bases.get(index) else {
+            return Ok(());
+        };
         let mut packet = record.to_packet();
         packet.set_stream(index);
         packet.set_position(-1);
-        packet.rescale_ts(streams[index].time_base, out_bases[index]);
-        packet.write_interleaved(&mut output)?;
+        packet.rescale_ts(from, to);
+        packet.write_interleaved(&mut self.output)?;
+        Ok(())
     }
-    output.write_trailer()?;
-    Ok(())
+
+    fn finish(mut self) -> Result<(), ReplayError> {
+        self.output.write_trailer()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -207,19 +255,23 @@ mod tests {
             record(1, 2200, true),
             record(0, 21, false),
         ];
-        let out = clip_records(&streams, lead, records).unwrap();
-        let pairs: Vec<(u8, i64)> = out.iter().map(|r| (r.stream, r.pts)).collect();
+        let cut = Cut::find(&streams, &records).unwrap();
+        let pairs: Vec<(u8, i64)> = lead
+            .into_iter()
+            .filter(|r| r.stream != VIDEO_STREAM)
+            .chain(records)
+            .filter_map(|r| cut.keep(&streams, r))
+            .map(|r| (r.stream, r.pts))
+            .collect();
         // Lead video and audio from before 2.0 s are gone; the rest shifts to start at 0.
         assert_eq!(pairs, vec![(1, 100), (0, 0), (1, 200), (0, 1)]);
+        // A stream the clip does not have is left out.
+        assert!(cut.keep(&streams, record(7, 2200, true)).is_none());
     }
 
     #[test]
     fn no_keyframe_is_an_error() {
-        let streams = fake_streams();
-        assert!(matches!(
-            clip_records(&streams, vec![], vec![record(1, 0, true)]),
-            Err(ReplayError::Empty)
-        ));
+        assert!(Cut::find(&fake_streams(), &[record(1, 0, true)]).is_none());
     }
 
     /// Real encoders into a ring, then a clip with 1 video and 3 audio tracks.

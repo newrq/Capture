@@ -48,6 +48,9 @@ pub struct VideoEncoder {
     frame: frame::Video,
     time_base: Rational,
     name: String,
+    /// Output size of the stream.
+    width: u32,
+    height: u32,
     /// Keyframe spacing in `pts` units (one second) and the last forced keyframe.
     key_every: i64,
     last_key: Option<i64>,
@@ -59,6 +62,55 @@ pub struct VideoEncoder {
 /// drivers ignore it (AMF HEVC).
 fn needs_keyframe(last_key: Option<i64>, pts: i64, key_every: i64) -> bool {
     last_key.is_none_or(|last| pts - last >= key_every || pts < last)
+}
+
+/// The software H.264 encoder (LGPL OpenH264): slower, but it opens everywhere.
+const SOFTWARE_H264: &str = "libopenh264";
+
+/// Picture sizes the hardware encoders of all three GPU makers accept, largest first:
+/// H.264 stops at 4096 wide (and AMD at 2304 high).
+const SAFE_SIZES: [(u32, u32); 3] = [(4096, 2304), (3840, 2160), (1920, 1080)];
+
+/// `width`×`height` shrunk to fit in `max_w`×`max_h` with the same shape, even-sized.
+pub fn fit_within(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let (w, h) = (u64::from(width.max(2)), u64::from(height.max(2)));
+    let (max_w, max_h) = (u64::from(max_w), u64::from(max_h));
+    let (w, h) = if w <= max_w && h <= max_h {
+        (w, h)
+    } else if w * max_h > h * max_w {
+        (max_w, (h * max_w / w).max(2))
+    } else {
+        ((w * max_h / h).max(2), max_h)
+    };
+    ((w as u32) & !1, (h as u32) & !1)
+}
+
+/// Sizes to try for a `width`×`height` capture: the picture itself, then ever smaller ones
+/// that every encoder takes. Never larger than the picture.
+fn fallback_sizes(width: u32, height: u32) -> Vec<(u32, u32)> {
+    let own = (width.max(2) & !1, height.max(2) & !1);
+    let mut sizes = vec![own];
+    for (max_w, max_h) in SAFE_SIZES {
+        let fitted = fit_within(own.0, own.1, max_w, max_h);
+        if !sizes.contains(&fitted) {
+            sizes.push(fitted);
+        }
+    }
+    sizes
+}
+
+/// The same codec's encoder made by the capture GPU's vendor, when `name` is another
+/// vendor's (`h264_nvenc` on an Intel adapter gives `h264_qsv`).
+fn sibling_encoder(name: &str, vendor: u32) -> Option<String> {
+    let (codec, maker) = name.split_once('_')?;
+    let own = match vendor {
+        capture::vendor::NVIDIA => "nvenc",
+        capture::vendor::AMD => "amf",
+        capture::vendor::INTEL => "qsv",
+        _ => return None,
+    };
+    let known = matches!(maker, "nvenc" | "amf" | "qsv");
+    (known && maker != own).then(|| format!("{codec}_{own}"))
 }
 
 impl VideoEncoder {
@@ -78,11 +130,76 @@ impl VideoEncoder {
                 Err(err) => tracing::warn!(
                     encoder = %config.name,
                     error = %err,
-                    "the encoder does not take GPU frames, encoding from memory"
+                    "the encoder does not take GPU frames"
                 ),
             }
+            // A laptop whose screen hangs on the integrated GPU: the capture device is that
+            // GPU, and only its own encoder takes the frames without a trip through memory.
+            if let Some(sibling) = sibling_encoder(&config.name, gpu.vendor()) {
+                let other = EncoderConfig {
+                    name: sibling,
+                    ..config.clone()
+                };
+                match Self::open_gpu(Arc::clone(&gpu), &other) {
+                    Ok(this) => {
+                        tracing::info!(
+                            wanted = %config.name,
+                            used = %other.name,
+                            "the capture GPU's own encoder takes the frames directly"
+                        );
+                        return Ok(this);
+                    }
+                    Err(err) => tracing::debug!(
+                        encoder = %other.name,
+                        error = %err,
+                        "the capture GPU's own encoder does not work either"
+                    ),
+                }
+            }
+            tracing::warn!(encoder = %config.name, "encoding from memory");
         }
         Self::open_memory(gpu, &config, software)
+    }
+
+    /// Opens `config` like [`Self::new`], and when that fails tries smaller pictures (hardware
+    /// H.264 stops at 4096 pixels wide, so a 32:9 monitor of 5120×1440 is too wide) and, for
+    /// H.264, the software encoder. The stream size and encoder actually used are in
+    /// [`Self::size`] and [`Self::name`].
+    pub fn open_best(gpu: Arc<Gpu>, config: &EncoderConfig) -> Result<Self, EncoderError> {
+        let mut names = vec![config.name.clone()];
+        if config.name.starts_with("h264_") {
+            names.push(SOFTWARE_H264.to_owned());
+        }
+        let mut last = None;
+        for name in names {
+            for (width, height) in fallback_sizes(config.width, config.height) {
+                let attempt = EncoderConfig {
+                    name: name.clone(),
+                    width,
+                    height,
+                    ..config.clone()
+                };
+                match Self::new(Arc::clone(&gpu), &attempt) {
+                    Ok(this) => {
+                        if attempt != *config {
+                            tracing::warn!(
+                                wanted = %config.name,
+                                used = %name,
+                                width,
+                                height,
+                                "the encoder did not open as asked; using what works"
+                            );
+                        }
+                        return Ok(this);
+                    }
+                    Err(err) => {
+                        tracing::warn!(encoder = %name, width, height, error = %err, "encoder did not open");
+                        last = Some(err);
+                    }
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| EncoderError::NotFound(config.name.clone())))
     }
 
     fn open_gpu(gpu: Arc<Gpu>, config: &EncoderConfig) -> Result<Self, EncoderError> {
@@ -100,6 +217,8 @@ impl VideoEncoder {
             frame: frame::Video::empty(),
             time_base: Rational(1, config.fps as i32),
             name: config.name.clone(),
+            width: config.width,
+            height: config.height,
             key_every: i64::from(config.fps),
             last_key: None,
         })
@@ -150,6 +269,8 @@ impl VideoEncoder {
             frame: frame::Video::new(format::Pixel::NV12, config.width, config.height),
             time_base: Rational(1, config.fps as i32),
             name: config.name.clone(),
+            width: config.width,
+            height: config.height,
             key_every: i64::from(config.fps),
             last_key: None,
         })
@@ -227,6 +348,11 @@ impl VideoEncoder {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Width and height of the stream.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
     }
 
     /// Whether frames go to the encoder without leaving video memory.
@@ -458,6 +584,59 @@ mod tests {
     #[test]
     fn software_fallback_encodes() {
         assert_keyframes_every_second(&encode_frames("libopenh264", false));
+    }
+
+    #[test]
+    fn sizes_shrink_to_what_every_encoder_takes() {
+        // A 32:9 monitor: too wide for hardware H.264.
+        assert_eq!(
+            fallback_sizes(5120, 1440),
+            [(5120, 1440), (4096, 1152), (3840, 1080), (1920, 540)]
+        );
+        // A rotated 4K monitor keeps its shape.
+        assert_eq!(fit_within(2160, 3840, 3840, 2160), (1214, 2160));
+        // Small pictures stay as they are.
+        assert_eq!(fallback_sizes(1280, 720), [(1280, 720)]);
+        assert_eq!(fallback_sizes(1921, 1081)[0], (1920, 1080));
+    }
+
+    #[test]
+    fn the_capture_gpu_picks_its_own_encoder() {
+        use capture::vendor;
+        assert_eq!(
+            sibling_encoder("h264_nvenc", vendor::INTEL).as_deref(),
+            Some("h264_qsv")
+        );
+        assert_eq!(
+            sibling_encoder("hevc_amf", vendor::NVIDIA).as_deref(),
+            Some("hevc_nvenc")
+        );
+        assert_eq!(sibling_encoder("av1_qsv", vendor::INTEL), None);
+        assert_eq!(sibling_encoder("libopenh264", vendor::INTEL), None);
+        assert_eq!(sibling_encoder("h264_nvenc", 0), None);
+    }
+
+    #[test]
+    fn too_wide_a_picture_still_gets_an_encoder() {
+        let Some(name) = media::probe_encoders()
+            .h264
+            .filter(|n| !n.starts_with("lib"))
+        else {
+            return; // No hardware H.264 encoder on this machine.
+        };
+        init_thread();
+        let gpu = Arc::new(Gpu::new().unwrap());
+        let config = EncoderConfig {
+            name: name.into(),
+            width: 8192,
+            height: 2304,
+            fps: 30,
+            bitrate: 4_000_000,
+        };
+        let enc = VideoEncoder::open_best(gpu, &config).unwrap();
+        let (width, height) = enc.size();
+        assert!(width <= 4096 && height <= 2304, "{width}x{height}");
+        assert_eq!(width * 2304, height * 8192);
     }
 
     #[test]

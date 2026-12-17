@@ -205,7 +205,16 @@ pub fn recover_recordings(dir: &Path) -> Vec<PathBuf> {
             continue;
         }
         let target = free_name(&real);
-        match std::fs::rename(&tmp, &target) {
+        let mkv = real
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
+        let result = if mkv {
+            recover_matroska(&tmp, &target)
+        } else {
+            // A fragmented MP4 keeps its length in the fragments: the name is all it needs.
+            std::fs::rename(&tmp, &target)
+        };
+        match result {
             Ok(()) => {
                 tracing::info!(path = %target.display(), "recording recovered after a crash");
                 recovered.push(target);
@@ -216,6 +225,88 @@ pub fn recover_recordings(dir: &Path) -> Vec<PathBuf> {
         }
     }
     recovered
+}
+
+/// A Matroska recording cut off by a crash has no length and no seek index (both are written
+/// at the end), so players show 0:00 and cannot seek or trim it. Its packets are copied into a
+/// complete file; the cut-off original goes to the recycle bin. If copying fails, the original
+/// just gets its name back, as before.
+fn recover_matroska(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    let part = crate::clip::part_path(target);
+    if let Err(err) = remux(tmp, &part, "matroska") {
+        tracing::warn!(error = %err, path = %tmp.display(), "cannot rebuild the recording, keeping it as it is");
+        let _ = std::fs::remove_file(&part);
+        return std::fs::rename(tmp, target);
+    }
+    std::fs::rename(&part, target)?;
+    if let Err(err) = to_recycle_bin(tmp) {
+        // Too large for the recycle bin, say: it stays, under a name that is not recovered again.
+        let kept = free_name(&original_name(target));
+        tracing::warn!(error = %err, path = %kept.display(), "the cut-off original stays next to the rebuilt recording");
+        std::fs::rename(tmp, &kept)?;
+    }
+    Ok(())
+}
+
+/// Moves `path` to the recycle bin, on a thread of its own: the recycle bin needs a COM
+/// apartment of its own kind, and the calling thread may already be in another one.
+fn to_recycle_bin(path: &Path) -> Result<(), String> {
+    let path = path.to_path_buf();
+    std::thread::Builder::new()
+        .name("recycle".into())
+        .spawn(move || trash::delete(&path).map_err(|err| err.to_string()))
+        .map_err(|err| err.to_string())?
+        .join()
+        .map_err(|_| "the recycle bin call failed".to_owned())?
+}
+
+/// "<stem> (original).<ext>" next to `path`.
+fn original_name(path: &Path) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{stem} (original).{ext}"))
+}
+
+/// Copies every packet of `from` into a new `to` (`muxer` format), without re-encoding.
+fn remux(from: &Path, to: &Path, muxer: &str) -> Result<(), ReplayError> {
+    media::init()?;
+    let mut input = format::input(from)?;
+    let mut output = format::output_as(to, muxer)?;
+    let mut in_bases = Vec::new();
+    for stream in input.streams() {
+        let mut copy = output.add_stream(stream.parameters().id())?;
+        copy.set_parameters(stream.parameters());
+        copy.set_time_base(stream.time_base());
+        copy.set_metadata(stream.metadata().to_owned());
+        let disposition = stream.disposition().bits();
+        // SAFETY: plain fields of a stream of `output`, set before the header.
+        unsafe {
+            let raw = copy.as_mut_ptr();
+            (*(*raw).codecpar).codec_tag = 0;
+            (*raw).disposition = disposition;
+        }
+        in_bases.push(stream.time_base());
+    }
+    output.write_header()?;
+    let out_bases: Vec<Rational> = output.streams().map(|s| s.time_base()).collect();
+    for (stream, mut packet) in input.packets() {
+        let index = stream.index();
+        let (Some(&from_base), Some(&to_base)) = (in_bases.get(index), out_bases.get(index)) else {
+            continue;
+        };
+        packet.rescale_ts(from_base, to_base);
+        packet.set_stream(index);
+        packet.set_position(-1);
+        packet.write_interleaved(&mut output)?;
+    }
+    output.write_trailer()?;
+    Ok(())
 }
 
 /// `path`, or "<stem> (2).<ext>" and so on when it is taken.
@@ -386,6 +477,37 @@ mod tests {
             info.duration.unwrap_or_default() >= Duration::from_secs(1),
             "{info:?}"
         );
+    }
+
+    /// Matroska writes the length and the seek index only at the end: a recording cut off by
+    /// a crash must still come back with a length, or the player cannot seek or trim it.
+    #[test]
+    fn a_cut_off_mkv_recording_gets_its_length_back() {
+        let (mut enc, streams) = encoders();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crash.mkv");
+        let mut rec = Recording::start(streams, path.clone(), Container::Mkv).unwrap();
+        for (stream, packet) in packets(&mut enc, 0, 100) {
+            rec.write(stream, &packet).unwrap();
+        }
+        let crashed = tempfile::tempdir().unwrap();
+        let copy = crashed.path().join("crash.mkv");
+        // SAFETY: the muxer's own file context; this only pushes its buffer to the file, as a
+        // crash would leave it after the last keyframe.
+        unsafe {
+            let pb = (*rec.output.as_mut_ptr()).pb;
+            ffmpeg_next::ffi::avio_flush(pb);
+        }
+        std::fs::copy(&rec.tmp, recording_path(&copy)).unwrap();
+        drop(rec);
+        let recovered = recover_recordings(crashed.path());
+        assert_eq!(recovered, vec![copy.clone()]);
+        let info = media::probe(&copy).unwrap();
+        assert!(
+            info.duration.unwrap_or_default() >= Duration::from_secs(1),
+            "{info:?}"
+        );
+        assert!(!recording_path(&copy).exists());
     }
 
     #[test]

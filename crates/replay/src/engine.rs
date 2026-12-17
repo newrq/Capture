@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use capture::Bgra;
 use ffmpeg_next::{Packet, Rational};
@@ -86,6 +87,8 @@ pub(crate) enum Msg {
         stream: StreamInfo,
         width: u32,
         height: u32,
+        /// The encoder that opened (it may differ from the one asked for).
+        encoder: String,
         gpu_frames: bool,
     },
     AudioReady(Vec<StreamInfo>),
@@ -162,13 +165,22 @@ struct State {
     to_engine: Sender<Msg>,
     events: Sender<EngineEvent>,
     shots: Sender<VideoCmd>,
-    disk_failed: bool,
+    /// The buffer folder refused a write (disk full, drive gone): the buffer pauses and tries
+    /// again at this time. Until then a clip would hold old pictures, so none is saved.
+    disk_trouble: Option<Instant>,
+    /// The video thread stopped: no new pictures come, the buffer is dropped.
+    video_failed: bool,
+    /// Save threads, waited for before the buffer is deleted at the end.
+    saves: Vec<JoinHandle<()>>,
     live: Arc<Mutex<LiveAudio>>,
     recording: Option<Recording>,
     /// A recording was asked for before the streams were known.
     record_wanted: bool,
     audio_failed: bool,
 }
+
+/// How long the buffer waits before trying the folder again after a failed write.
+const DISK_RETRY: Duration = Duration::from_secs(5);
 
 fn run(
     config: EngineConfig,
@@ -242,7 +254,9 @@ fn run(
         to_engine,
         events,
         shots,
-        disk_failed: false,
+        disk_trouble: None,
+        video_failed: false,
+        saves: Vec::new(),
         live,
         recording: None,
         record_wanted: false,
@@ -263,6 +277,10 @@ fn run(
         let _ = worker.join();
     }
     state.stop_recording();
+    // A clip still being saved reads the segments: it finishes before they go.
+    for save in state.saves.drain(..) {
+        let _ = save.join();
+    }
     state.ring.clear();
     tracing::info!("replay engine stopped");
 }
@@ -277,25 +295,43 @@ impl State {
                     self.fail(FailureKind::Recording, &err);
                     self.stop_recording();
                 }
-                if self.disk_failed || !self.config.buffer_enabled {
+                if !self.config.buffer_enabled || self.video_failed {
                     return;
                 }
-                if let Err(err) = self.ring.write(stream, &packet) {
-                    // Keep running: saving may work again once space is freed, but say it once.
-                    self.disk_failed = true;
-                    self.fail(FailureKind::Disk, &err);
+                if self
+                    .disk_trouble
+                    .is_some_and(|retry| Instant::now() < retry)
+                {
+                    return;
+                }
+                match self.ring.write(stream, &packet) {
+                    Ok(()) => {
+                        if self.ring.is_writing() && self.disk_trouble.take().is_some() {
+                            tracing::info!("the buffer folder takes writes again");
+                        }
+                    }
+                    Err(err) => {
+                        // The segment being written ends here; a new one starts at a keyframe
+                        // once the folder takes writes again. One message per spell of trouble.
+                        self.ring.abandon_current();
+                        if self.disk_trouble.is_none() {
+                            self.fail(FailureKind::Disk, &err);
+                        }
+                        self.disk_trouble = Some(Instant::now() + DISK_RETRY);
+                    }
                 }
             }
             Msg::VideoReady {
                 stream,
                 width,
                 height,
+                encoder,
                 gpu_frames,
             } => {
                 let _ = self.events.send(EngineEvent::Started {
                     width,
                     height,
-                    encoder: self.config.encoder.clone(),
+                    encoder,
                     gpu_frames,
                 });
                 self.video = Some(stream);
@@ -307,7 +343,10 @@ impl State {
             }
             Msg::VideoFailed(err) => {
                 self.fail(FailureKind::Video, &err);
-                // No more video will come: what was recorded is saved.
+                // No more video will come: what was recorded is saved. The buffer goes: it
+                // would only age, and a clip from it would show long-gone pictures.
+                self.video_failed = true;
+                self.ring.clear();
                 self.record_wanted = false;
                 self.stop_recording();
             }
@@ -340,7 +379,12 @@ impl State {
             }
             Msg::Shot(picture) => self.save_shot(picture),
             Msg::ShotFailed(err) => self.fail(FailureKind::Screenshot, &err),
-            Msg::Done(path) => self.reserved.retain(|p| *p != path),
+            Msg::Done(path) => {
+                self.reserved.retain(|p| *p != path);
+                self.saves.retain(|save| !save.is_finished());
+                // Segments dropped while the clip was being saved from them can go now.
+                self.ring.collect();
+            }
             Msg::Update(config) => {
                 self.ring.set_keep(config.buffer_seconds);
                 if self.config.buffer_enabled && !config.buffer_enabled {
@@ -419,6 +463,14 @@ impl State {
     }
 
     fn save_clip(&mut self) {
+        if self.video_failed {
+            self.fail(FailureKind::NothingToSave, &ReplayError::Empty);
+            return;
+        }
+        if self.disk_trouble.is_some() {
+            self.fail(FailureKind::Disk, &ReplayError::BufferStalled);
+            return;
+        }
         let (Some(video), Some(audio)) = (&self.video, &self.audio) else {
             self.fail(FailureKind::NothingToSave, &ReplayError::Empty);
             return;
@@ -471,8 +523,9 @@ impl State {
                 let _ = events.send(event);
                 let _ = to_engine.send(Msg::Done(path));
             });
-        if let Err(err) = spawned {
-            self.fail(FailureKind::SaveClip, &err);
+        match spawned {
+            Ok(save) => self.saves.push(save),
+            Err(err) => self.fail(FailureKind::SaveClip, &err),
         }
     }
 
@@ -500,8 +553,9 @@ impl State {
                 let _ = events.send(event);
                 let _ = to_engine.send(Msg::Done(path));
             });
-        if let Err(err) = spawned {
-            self.fail(FailureKind::Screenshot, &err);
+        match spawned {
+            Ok(save) => self.saves.push(save),
+            Err(err) => self.fail(FailureKind::Screenshot, &err),
         }
     }
 }

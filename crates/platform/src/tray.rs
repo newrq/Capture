@@ -17,11 +17,12 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GWLP_USERDATA,
-    GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, HMENU, LR_DEFAULTCOLOR, MF_SEPARATOR,
-    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, HMENU, KillTimer, LR_DEFAULTCOLOR,
+    MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer, SetWindowLongPtrW,
+    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+    WM_NULL, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows_core::{PCWSTR, w};
 
@@ -33,6 +34,12 @@ const WM_REFRESH: u32 = WM_APP + 21;
 const ICON_ID: u32 = 1;
 /// Enter or Space on the focused icon (`NIN_SELECT | NINF_KEY`).
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+/// Timer that adds the icon again after the shell refused it.
+const RETRY_TIMER: usize = 1;
+/// At sign-in the shell may be too busy to take the icon (the call times out), and no
+/// "TaskbarCreated" follows when Explorer was already running: the icon is offered again
+/// this often until it is there.
+const RETRY_MS: u32 = 3000;
 
 /// What the user picked in the tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +192,8 @@ struct Context {
     /// Explorer restarted: the icon must be added again.
     taskbar_created: u32,
     recording: bool,
+    /// The shell has the icon. Until then changes wait and the retry timer runs.
+    added: bool,
 }
 
 fn run(
@@ -214,6 +223,7 @@ fn run(
         // SAFETY: a constant NUL-terminated string.
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         recording: false,
+        added: false,
     });
     let context = Box::into_raw(context);
     // SAFETY: the window is ours; the pointer stays valid until it is taken back below,
@@ -331,12 +341,22 @@ fn look(hwnd: HWND, context: &mut Context) -> NOTIFYICONDATAW {
 /// `hwnd` is the tray window and `context` its state.
 unsafe fn add_icon(hwnd: HWND, context: &mut Context) {
     let mut data = look(hwnd, context);
-    // SAFETY: `data` describes our own window's icon.
+    // SAFETY: `data` describes our own window's icon; the timer belongs to our window.
     unsafe {
-        if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
-            tracing::warn!("the tray icon was not added");
+        // An icon the shell already has (a "TaskbarCreated" that came late) refuses NIM_ADD
+        // but takes NIM_MODIFY.
+        let added = Shell_NotifyIconW(NIM_ADD, &data).as_bool()
+            || Shell_NotifyIconW(NIM_MODIFY, &data).as_bool();
+        context.added = added;
+        if !added {
+            if SetTimer(Some(hwnd), RETRY_TIMER, RETRY_MS, None) == 0 {
+                tracing::warn!("the tray icon was not added and cannot be retried");
+            } else {
+                tracing::info!("the tray icon was not added yet, trying again");
+            }
             return;
         }
+        let _ = KillTimer(Some(hwnd), RETRY_TIMER);
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
     }
@@ -345,10 +365,19 @@ unsafe fn add_icon(hwnd: HWND, context: &mut Context) {
 /// # Safety
 /// `hwnd` is the tray window and `context` its state.
 unsafe fn refresh(hwnd: HWND, context: &mut Context) {
+    if !context.added {
+        // The retry timer brings the icon, with whatever state is current then.
+        return;
+    }
     let data = look(hwnd, context);
     // SAFETY: our own icon.
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+    if !unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+        // The shell lost the icon: offer it again.
+        // SAFETY: our window and context.
+        unsafe { add_icon(hwnd, context) };
+        if !context.added {
+            return;
+        }
     }
     let notice = context
         .shared
@@ -446,6 +475,11 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         WM_COMMAND => LRESULT(0),
+        WM_TIMER if wparam.0 == RETRY_TIMER => {
+            // SAFETY: our window and context.
+            unsafe { add_icon(hwnd, context) };
+            LRESULT(0)
+        }
         WM_CLOSE => {
             // SAFETY: our own window, on its thread.
             let _ = unsafe { DestroyWindow(hwnd) };
